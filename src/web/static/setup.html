@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>初始化 · QwQ</title>
+  <link rel="icon" href="/mascot.png" type="image/png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body data-auth-mode="setup">
+  <main class="auth-shell">
+    <section class="auth-card">
+      <a class="wordmark" href="/">QwQ</a>
+      <p class="eyebrow">首次使用</p>
+      <h1 class="page-title">创建管理员账号</h1>
+      <p class="lede2">完成后，只有持邀请链接的人才能注册。系统会把本机已有的 API 设置和工作流导入这个管理员账号。</p>
+      <div id="message" class="banner hidden"></div>
+      <form id="authForm" autocomplete="off">
+        <div class="field">
+          <label for="username">管理员用户名</label>
+          <input id="username" name="username" type="text" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="password">密码</label>
+          <input id="password" name="password" type="password" autocomplete="new-password" required placeholder="至少 8 个字符" />
+        </div>
+        <div class="field">
+          <label for="passwordConfirm">确认密码</label>
+          <input id="passwordConfirm" type="password" autocomplete="new-password" required />
+        </div>
+        <button id="submitBtn" class="btn btn-primary auth-submit" type="submit">创建管理员并进入</button>
+      </form>
+      <p class="auth-foot">已有账号？<a href="/login">去登录</a></p>
+    </section>
+  </main>
+  <script src="/auth.js"></script>
+</body>
+</html>

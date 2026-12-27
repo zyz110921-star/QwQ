@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>我的工作流 · QwQ</title>
+  <link rel="icon" href="/mascot.png" type="image/png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><a class="wordmark" href="/">QwQ</a></div>
+    <nav class="topnav">
+      <a href="/">生成</a>
+      <a href="/workflows" class="active">我的工作流</a>
+      <a href="/settings">API 设置</a>
+    </nav>
+    <div id="modeBadge" class="mode">…</div>
+  </header>
+
+  <main class="shell">
+    <section class="page-head">
+      <div>
+        <p class="eyebrow">本地保存</p>
+        <h1 class="page-title">我的工作流</h1>
+        <p class="lede2">保存在本机目录 <code id="storagePath">~/.qwq/workflows</code>，可随时打开、运行或删除。</p>
+      </div>
+    </section>
+
+    <div id="errorBanner" class="banner hidden"></div>
+    <div id="wfList" class="library-grid"></div>
+    <div id="wfEmpty" class="panel hidden">
+      <h2>还没有保存的工作流</h2>
+      <p class="lede2">在首页生成一个工作流，试用满意后点击“保存到我的工作流”。</p>
+      <div class="run-row"><a class="btn btn-primary" href="/">去生成</a></div>
+    </div>
+  </main>
+
+  <script src="/common.js"></script>
+  <script src="/workflows.js"></script>
+</body>
+</html>

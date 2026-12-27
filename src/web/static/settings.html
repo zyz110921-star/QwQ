@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>API 设置 · QwQ</title>
+  <link rel="icon" href="/mascot.png" type="image/png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><a class="wordmark" href="/">QwQ</a></div>
+    <nav class="topnav">
+      <a href="/">生成</a>
+      <a href="/workflows">我的工作流</a>
+      <a href="/settings" class="active">API 设置</a>
+    </nav>
+    <div id="modeBadge" class="mode">…</div>
+  </header>
+
+  <main class="shell shell-narrow">
+    <section class="page-head">
+      <div>
+        <p class="eyebrow">本机配置</p>
+        <h1 class="page-title">API 设置</h1>
+        <p class="lede2">连接你自己的 OpenAI 兼容 API。生成和运行都会使用这里的模型与额度。</p>
+        <p id="quotaNote" class="meta"></p>
+      </div>
+    </section>
+
+    <div id="message" class="banner hidden"></div>
+
+    <section class="panel settings-panel">
+      <form id="settingsForm" autocomplete="off">
+        <div class="field">
+          <label for="provider">服务商</label>
+          <select id="provider"></select>
+          <div class="desc" id="providerNote"></div>
+          <a id="providerDocs" class="inline-link hidden" target="_blank" rel="noopener"></a>
+        </div>
+        <div class="field">
+          <label for="baseUrl">API Base URL</label>
+          <input id="baseUrl" type="text" placeholder="https://api.deepseek.com/v1" />
+          <div class="desc">兼容 OpenAI 的 <code>chat/completions</code> 接口；选择服务商会自动填入。</div>
+        </div>
+        <div class="field">
+          <label for="modelSelect">模型</label>
+          <select id="modelSelect"></select>
+          <input id="customModel" type="text" class="hidden" placeholder="填写 API 文档中的模型 ID，例如 deepseek-flash" />
+          <div class="desc">从列表中选择主流模型；若使用其他模型，请选“自定义模型 ID”。「测试连接 / 获取模型」会从服务端拉取可用模型列表。</div>
+        </div>
+        <div class="field">
+          <label for="apiKey">API Key <span id="keyStatus" class="meta"></span></label>
+          <input id="apiKey" type="password" autocomplete="off" placeholder="输入你的 API Key" />
+          <div class="desc">密钥只保存在本机 <code id="storageDir">~/.qwq</code>，不会进入 Git；必须使用当前服务商的 Key。</div>
+        </div>
+        <details class="advanced">
+          <summary>高级设置</summary>
+          <div class="field-grid">
+            <div class="field">
+              <label for="timeout">总超时（秒）</label>
+              <input id="timeout" type="number" min="1" step="1" />
+            </div>
+            <div class="field">
+              <label for="readTimeout">读取超时（秒）</label>
+              <input id="readTimeout" type="number" min="1" step="1" />
+            </div>
+            <div class="field">
+              <label for="maxTokens">最大 tokens</label>
+              <input id="maxTokens" type="number" min="1" step="1" />
+            </div>
+            <div class="field">
+              <label for="temperature">temperature</label>
+              <input id="temperature" type="number" min="0" max="2" step="0.1" placeholder="默认" />
+            </div>
+          </div>
+        </details>
+        <div class="run-row">
+          <button id="saveBtn" type="submit" class="btn btn-primary">保存设置</button>
+          <button id="testBtn" type="button" class="btn btn-ghost">测试连接 / 获取模型</button>
+          <span id="hint" class="hint"></span>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <script src="/common.js"></script>
+  <script src="/settings.js"></script>
+</body>
+</html>

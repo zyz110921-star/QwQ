@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>试用工作流 · QwQ</title>
+  <link rel="icon" href="/mascot.png" type="image/png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><a class="wordmark" href="/">QwQ</a></div>
+    <nav class="topnav">
+      <a href="/">生成</a>
+      <a href="/workflows">我的工作流</a>
+      <a href="/settings">API 设置</a>
+    </nav>
+    <div id="modeBadge" class="mode">…</div>
+  </header>
+
+  <main class="shell">
+    <div id="emptyState" class="panel hidden page-empty">
+      <h2>还没有待试用的工作流</h2>
+      <p class="lede2">先从首页生成一个工作流，或从“我的工作流”打开一个已保存的工作流。</p>
+      <div class="run-row">
+        <a class="btn btn-primary" href="/">去生成</a>
+        <a class="btn btn-ghost" href="/workflows">我的工作流</a>
+      </div>
+    </div>
+
+    <div id="tryContent" class="hidden">
+      <section class="page-head">
+        <div>
+          <p class="eyebrow">试用工作流</p>
+          <h1 id="wfName" class="page-title"></h1>
+          <p id="wfDesc" class="lede2"></p>
+          <p id="wfRequirement" class="meta"></p>
+        </div>
+        <div class="page-actions">
+          <a class="btn btn-ghost" href="/">重新生成</a>
+          <button id="saveBtn" class="btn btn-primary" type="button">保存到我的工作流</button>
+        </div>
+      </section>
+
+      <div id="saveBanner" class="banner ok hidden"></div>
+      <div id="errorBanner" class="banner hidden"></div>
+
+      <div class="result-bar">
+        <div class="result-status">
+          <span id="validationBadge" class="pill ok">校验通过</span>
+          <span id="meta" class="meta"></span>
+        </div>
+      </div>
+
+      <section id="aiCostPanel" class="panel ai-cost-panel hidden">
+        <div class="panel-head">
+          <h2>AI 调用花费</h2>
+          <span class="meta">参考价，实际以服务商账单为准</span>
+        </div>
+        <div id="aiCostBody"></div>
+      </section>
+
+      <section class="panel editor-panel">
+        <div class="panel-head">
+          <h2>流程图 <span class="legend-note">点击节点调整 · 拖动节点排版</span></h2>
+          <div class="graph-actions">
+            <select id="newNodeType" class="mini-select" aria-label="新增节点类型">
+              <option value="llm">LLM</option>
+              <option value="tool">Tool</option>
+              <option value="condition">Condition</option>
+              <option value="transform">Transform</option>
+              <option value="validation">Validation</option>
+            </select>
+            <button id="addNodeBtn" class="btn btn-ghost btn-small" type="button">＋ 添加节点</button>
+            <div class="legend" id="legend"></div>
+          </div>
+        </div>
+        <div class="editor-layout">
+          <div id="graphContainer" class="graph graph-editable"></div>
+          <aside id="nodeEditor" class="node-editor">
+            <div id="nodeEditorEmpty" class="node-editor-empty">
+              <strong>调整工作流</strong>
+              <p>点击左侧节点，修改名称、注释、提示词或参数。灰色注释说明每个模块的作用，注释不参与运行。</p>
+            </div>
+            <form id="nodeForm" class="node-form hidden">
+              <div class="node-editor-head">
+                <div>
+                  <span id="editorType" class="node-type-pill"></span>
+                  <h3 id="editorTitle"></h3>
+                </div>
+                <span id="editorId" class="meta"></span>
+              </div>
+              <div id="editValidation" class="banner hidden"></div>
+              <div class="field">
+                <label for="editName">模块名称</label>
+                <input id="editName" type="text" />
+              </div>
+              <div class="field">
+                <label for="editComment">注释 <span class="meta">// 不参与运行</span></label>
+                <textarea id="editComment" rows="2" placeholder="说明这个模块做什么"></textarea>
+              </div>
+              <div id="editConfigFields"></div>
+              <div class="node-editor-section">
+                <div class="section-title">运行状态 <span class="meta">最近一次试运行</span></div>
+                <div id="nodeRunInfo" class="node-run-info"></div>
+              </div>
+              <div class="node-editor-section">
+                <div class="section-title">原始参数 <span class="meta">config JSON</span></div>
+                <pre id="nodeRawConfig" class="raw-json"></pre>
+              </div>
+              <div class="node-editor-section">
+                <div class="section-title">连线 <span class="meta">当前节点相关</span></div>
+                <div id="connectionList" class="connection-list"></div>
+                <div class="connection-add">
+                  <select id="connectionTarget" aria-label="连线目标"></select>
+                  <input id="connectionLabel" type="text" placeholder="标签（条件节点可留空自动生成）" />
+                  <button id="addConnectionBtn" class="btn btn-ghost btn-small" type="button">添加连线</button>
+                </div>
+              </div>
+              <div class="run-row">
+                <button id="applyNodeBtn" class="btn btn-primary" type="submit">应用修改</button>
+                <button id="cancelNodeBtn" class="btn btn-ghost" type="button">取消</button>
+                <button id="deleteNodeBtn" class="btn btn-ghost danger" type="button">删除节点</button>
+              </div>
+            </form>
+          </aside>
+        </div>
+      </section>
+
+      <div class="two-col">
+        <section class="panel run-panel">
+          <div class="panel-head">
+            <h2>试运行</h2>
+            <span id="runMeta" class="meta"></span>
+          </div>
+          <div id="runInputs" class="inputs"></div>
+          <div class="run-row">
+            <button id="runBtn" class="btn btn-primary" type="button">运行工作流</button>
+            <span id="runHint" class="hint"></span>
+          </div>
+          <div id="runBanner" class="banner hidden"></div>
+          <div id="runOutputs" class="run-outputs"></div>
+          <ol id="runTimeline" class="timeline"></ol>
+        </section>
+
+        <section class="panel json-panel">
+          <div class="panel-head">
+            <h2>Workflow IR</h2>
+            <span class="meta">JSON</span>
+          </div>
+          <pre id="jsonView"></pre>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="/common.js"></script>
+  <script src="/graph.js"></script>
+  <script src="/mindmap.js"></script>
+  <script src="/try.js"></script>
+</body>
+</html>

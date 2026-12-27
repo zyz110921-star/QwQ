@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>管理 · QwQ</title>
+  <link rel="icon" href="/mascot.png" type="image/png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><a class="wordmark" href="/">QwQ</a></div>
+    <nav class="topnav">
+      <a href="/">生成</a>
+      <a href="/workflows">我的工作流</a>
+      <a href="/settings">API 设置</a>
+      <a href="/admin" class="active">管理</a>
+    </nav>
+    <div id="modeBadge" class="mode">…</div>
+  </header>
+
+  <main class="shell admin-shell">
+    <section class="page-head">
+      <div>
+        <p class="eyebrow">管理员</p>
+        <h1 class="page-title">用户与邀请</h1>
+        <p class="lede2">只有持邀请链接的人才能注册。每位用户拥有独立的 API 配置、工作流目录和每日配额。</p>
+      </div>
+    </section>
+
+    <div id="message" class="banner hidden"></div>
+    <div id="inviteWarning" class="banner warn hidden"></div>
+
+    <section class="panel admin-panel">
+      <div class="panel-head">
+        <h2>邀请链接</h2>
+        <span class="meta">可限制使用次数、有效期和新用户默认配额</span>
+      </div>
+      <form id="inviteForm" class="invite-form" autocomplete="off">
+        <div class="field-grid">
+          <div class="field">
+            <label for="inviteMaxUses">最多使用次数</label>
+            <input id="inviteMaxUses" type="number" min="1" max="1000" value="1" />
+          </div>
+          <div class="field">
+            <label for="inviteExpiresDays">有效天数（0=永不过期）</label>
+            <input id="inviteExpiresDays" type="number" min="0" max="365" value="7" />
+          </div>
+          <div class="field">
+            <label for="inviteGenerations">每日生成配额</label>
+            <input id="inviteGenerations" type="number" min="0" value="50" />
+          </div>
+          <div class="field">
+            <label for="inviteRuns">每日运行配额</label>
+            <input id="inviteRuns" type="number" min="0" value="200" />
+          </div>
+          <div class="field">
+            <label for="inviteWorkflows">最多保存工作流</label>
+            <input id="inviteWorkflows" type="number" min="0" value="50" />
+          </div>
+        </div>
+        <div class="run-row">
+          <button id="createInviteBtn" class="btn btn-primary" type="submit">生成邀请链接</button>
+          <span class="hint">把生成的链接发给想邀请的人。</span>
+        </div>
+      </form>
+      <div id="inviteList" class="admin-list"></div>
+    </section>
+
+    <section class="panel admin-panel">
+      <div class="panel-head">
+        <h2>用户</h2>
+        <span class="meta">可调整配额或停用账号</span>
+      </div>
+      <div id="userList" class="admin-list"></div>
+    </section>
+  </main>
+
+  <script src="/common.js"></script>
+  <script src="/admin.js"></script>
+</body>
+</html>

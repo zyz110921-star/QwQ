@@ -1,0 +1,19 @@
+services:
+  qwq:
+    build: .
+    ports:
+      # 默认只映射到宿主机本机回环地址；需要局域网/公网访问时把 QWQ_BIND_HOST 改为 0.0.0.0
+      - "${QWQ_BIND_HOST:-127.0.0.1}:${QWQ_PORT:-8765}:8765"
+    environment:
+      # 可选：不填时容器首次启动自动生成并保存在 /data/app_master_key，重启自动复用
+      APP_MASTER_KEY: ${APP_MASTER_KEY:-}
+      QWQ_DATA_DIR: /data
+      # 公开访问地址（用于生成正确的邀请链接；https 地址会让会话 Cookie 自动加 Secure）
+      QWQ_PUBLIC_URL: ${QWQ_PUBLIC_URL:-}
+      QWQ_COOKIE_SECURE: ${QWQ_COOKIE_SECURE:-}
+    volumes:
+      - qwq-data:/data
+    restart: unless-stopped
+
+volumes:
+  qwq-data:

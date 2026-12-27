@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>注册 · QwQ</title>
+  <link rel="icon" href="/mascot.png" type="image/png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body data-auth-mode="register">
+  <main class="auth-shell">
+    <section class="auth-card">
+      <a class="wordmark" href="/">QwQ</a>
+      <p class="eyebrow">邀请制</p>
+      <h1 class="page-title">创建账号</h1>
+      <p class="lede2">QwQ 只对持邀请链接的人开放。填写邀请码后即可创建你的账号。</p>
+      <div id="message" class="banner hidden"></div>
+      <form id="authForm" autocomplete="off">
+        <div class="field">
+          <label for="invite">邀请码</label>
+          <input id="invite" name="invite" type="text" required placeholder="粘贴邀请链接中的邀请码" />
+        </div>
+        <div class="field">
+          <label for="username">用户名</label>
+          <input id="username" name="username" type="text" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="password">密码</label>
+          <input id="password" name="password" type="password" autocomplete="new-password" required placeholder="至少 8 个字符" />
+        </div>
+        <div class="field">
+          <label for="passwordConfirm">确认密码</label>
+          <input id="passwordConfirm" type="password" autocomplete="new-password" required />
+        </div>
+        <button id="submitBtn" class="btn btn-primary auth-submit" type="submit">创建账号</button>
+      </form>
+      <p class="auth-foot">已经有账号？<a href="/login">去登录</a></p>
+    </section>
+  </main>
+  <script src="/auth.js"></script>
+</body>
+</html>

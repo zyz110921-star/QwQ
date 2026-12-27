@@ -1,0 +1,55 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+
+# Build and packaging artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Test and coverage artifacts
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Tool caches
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+
+# macOS metadata
+.DS_Store
+
+# Editor and OS temp files
+.vscode/
+.idea/
+*.swp
+*~
+*.log
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Local QA run artifacts (screenshots, logs, generated reports)
+qa/runs/
+
+# Local runtime databases and key material
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pem
+*.key
