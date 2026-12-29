@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -23,6 +24,7 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 CLIENT_INFO = {"name": "qwq-stdio-mcp-client", "version": "0.1.0"}
 DEFAULT_TIMEOUT = 20.0
 INIT_TIMEOUT = 20.0
+MCP_MEMBER_FORBIDDEN_MESSAGE = "管理员未开放成员使用 MCP 本地工具"
 
 _DEMO_SERVER_SCRIPT = Path(__file__).resolve().with_name("mcp_demo_server.py")
 
@@ -155,15 +157,7 @@ class StdioMcpClient:
 
     @staticmethod
     def extract_text(result: dict[str, Any]) -> str:
-        content = result.get("content")
-        if not isinstance(content, list):
-            return ""
-        pieces = [
-            str(block.get("text", ""))
-            for block in content
-            if isinstance(block, dict) and block.get("type") == "text"
-        ]
-        return "\n".join(p for p in pieces if p)
+        return extract_text(result)
 
     def close(self) -> None:
         if self._closed:
@@ -294,6 +288,41 @@ class StdioMcpClient:
         if not self._stderr_lines:
             return ""
         return " stderr 末尾：" + " | ".join(self._stderr_lines[-3:])[:400]
+
+
+def extract_text(result: dict[str, Any]) -> str:
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list):
+        return ""
+    pieces = [
+        str(block.get("text", ""))
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "text"
+    ]
+    return "\n".join(p for p in pieces if p)
+
+
+def mcp_access_allowed(user: dict[str, Any] | None = None) -> bool:
+    if os.environ.get("QWQ_MCP_ALLOW_MEMBERS", "") == "1":
+        return True
+    if os.environ.get("QWQ_AUTH_DISABLED", "") == "1":
+        return True
+    return bool(user and user.get("role") == "owner")
+
+
+def mcp_server_public_info() -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for name, cfg in MCP_SERVERS.items():
+        command = cfg.get("command") or []
+        executable = str(command[0]) if command else ""
+        items.append(
+            {
+                "name": name,
+                "description": str(cfg.get("description") or ""),
+                "command_available": bool(executable and shutil.which(executable)),
+            }
+        )
+    return items
 
 
 def _server_config(server_name: str) -> dict[str, Any]:

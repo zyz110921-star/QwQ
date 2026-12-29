@@ -315,6 +315,9 @@ body.has-result .hint { display: none; }
 .output-item .v.output-text.expanded { padding: 8px 10px; background: #f8f6f1; border-radius: 8px; }
 .output-preview-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
 .output-preview-note { font-size: 12px; color: var(--muted); }
+.mcp-schema-hint { font-size: 12px; background: #f8f6f1; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0; white-space: pre-wrap; word-break: break-word; color: var(--body); }
+#edit-mcp-box .row { display: flex; align-items: center; gap: 8px; }
+#edit-mcp-box .row select { flex: 1; min-width: 0; }
 
 .timeline { list-style: none; margin: 14px 0 0; padding: 0; border-top: 1px solid var(--line); }
 .timeline li { padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13px; }

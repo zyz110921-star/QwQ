@@ -34,7 +34,7 @@ import traceback
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
@@ -52,8 +52,9 @@ from src.agents.workflow_ir_agent import (  # noqa: E402
     probe_api_connection,
     public_llm_settings,
 )
-from src.core import accounts, credentials  # noqa: E402
+from src.core import accounts, credentials, mcp_client  # noqa: E402
 from src.core.executor import execute_workflow  # noqa: E402
+from src.core.html_export import build_export_html, export_filename  # noqa: E402
 from src.core.model_catalog import list_providers  # noqa: E402
 from src.core.redaction import redact_payload, redact_text  # noqa: E402
 from src.core.usage import provider_for_base_url, usage_context  # noqa: E402
@@ -70,6 +71,7 @@ from src.core.storage import (  # noqa: E402
     load_saved_workflow,
     migrate_legacy_data,
     reset_user_scope,
+    saved_settings_lock,
     save_saved_settings,
     save_workflow,
     set_user_scope,
@@ -133,6 +135,13 @@ _LOGIN_MAX_FAILURES = 5
 _LOGIN_WINDOW_SECONDS = 900
 _LOGIN_FAILURES: dict[str, list[float]] = {}
 _LOGIN_LOCK = threading.Lock()
+
+
+class QwQHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 128
+    daemon_threads = True
+
+
 _LOCAL_USER = {
     "id": 0,
     "username": "本地模式",
@@ -193,6 +202,7 @@ class QwQHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_export_cors_headers(urlparse(self.path).path)
         self._send_pending_cookies()
         self.end_headers()
         self.wfile.write(body)
@@ -361,13 +371,62 @@ class QwQHandler(BaseHTTPRequestHandler):
                 return value.split(",")[0].strip()
         return self.client_address[0]
 
+    def _export_cors_origin(self, route: str) -> str | None:
+        if route not in ("/api/run", "/api/run/stream"):
+            return None
+        if self._auth_enabled() and os.environ.get("QWQ_EXPORT_LOCAL_CORS") != "1":
+            return None
+        try:
+            bound = ipaddress.ip_address(str(self.server.server_address[0]))
+        except ValueError:
+            return None
+        if not bound.is_loopback:
+            return None
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin == "null":
+            return "null"
+        parsed = urlparse(origin)
+        hostname = parsed.hostname or ""
+        try:
+            is_loopback = ipaddress.ip_address(hostname).is_loopback
+        except ValueError:
+            is_loopback = hostname.lower() == "localhost"
+        if parsed.scheme in ("http", "https") and is_loopback:
+            return origin
+        return None
+
+    def _send_export_cors_headers(self, route: str) -> None:
+        origin = self._export_cors_origin(route)
+        if origin is None:
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
+
     def _same_origin_ok(self) -> bool:
         origin = self.headers.get("Origin")
         if not origin:
             return True
         origin_netloc = urlparse(origin).netloc.lower()
         host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").lower()
-        return bool(origin_netloc) and origin_netloc == host
+        if origin_netloc and origin_netloc == host:
+            return True
+        return self._export_cors_origin(urlparse(self.path).path) is not None
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self._pending_cookies = []
+        route = urlparse(self.path).path
+        origin = self._export_cors_origin(route)
+        if origin is None:
+            self._send_json(403, {"ok": False, "error": "拒绝跨站请求"})
+            return
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Vary", "Origin")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _login_rate_key(self, username: str) -> str:
         port = self.server.server_address[1]
@@ -507,6 +566,12 @@ class QwQHandler(BaseHTTPRequestHandler):
         if route == "/api/auth/status":
             self._handle_auth_status()
             return
+        if route == "/api/mcp/servers":
+            self._handle_mcp_servers()
+            return
+        if route == "/api/mcp/tools":
+            self._handle_mcp_tools()
+            return
         if route == "/api/health":
             cfg = public_llm_settings()
             payload = {
@@ -582,6 +647,7 @@ class QwQHandler(BaseHTTPRequestHandler):
             "/api/generate/stream",
             "/api/run",
             "/api/run/stream",
+            "/api/export/html",
             "/api/validate",
             "/api/settings",
             "/api/settings/test",
@@ -607,7 +673,7 @@ class QwQHandler(BaseHTTPRequestHandler):
             length = 0
         limit = (
             MAX_RUN_BODY_BYTES
-            if route in ("/api/run", "/api/run/stream", "/api/validate", "/api/workflows")
+            if route in ("/api/run", "/api/run/stream", "/api/export/html", "/api/validate", "/api/workflows")
             else MAX_BODY_BYTES
         )
         if length > limit:
@@ -634,6 +700,8 @@ class QwQHandler(BaseHTTPRequestHandler):
             self._handle_run(data)
         elif route == "/api/run/stream":
             self._handle_run_stream(data)
+        elif route == "/api/export/html":
+            self._handle_export_html(data)
         elif route == "/api/validate":
             self._handle_validate(data)
         elif route == "/api/settings":
@@ -1114,6 +1182,10 @@ class QwQHandler(BaseHTTPRequestHandler):
         return True
 
     def _handle_save_settings(self, data) -> None:
+        with saved_settings_lock():
+            self._handle_save_settings_locked(data)
+
+    def _handle_save_settings_locked(self, data) -> None:
         if not isinstance(data, dict):
             self._send_json(400, {"ok": False, "error": "request body must be a JSON object"})
             return
@@ -1309,6 +1381,82 @@ class QwQHandler(BaseHTTPRequestHandler):
         else:
             self._send_json(502, {"ok": False, "error": result["message"]})
 
+    def _handle_mcp_servers(self) -> None:
+        allowed = mcp_client.mcp_access_allowed(self.current_user)
+        servers = []
+        for item in mcp_client.mcp_server_public_info():
+            cmd_available = item.pop("command_available", False)
+            servers.append(
+                {
+                    "name": item["name"],
+                    "description": item["description"],
+                    "available": bool(allowed and cmd_available),
+                }
+            )
+        self._send_json(200, {"ok": True, "mcp_enabled": allowed, "servers": servers})
+
+    def _handle_mcp_tools(self) -> None:
+        if not mcp_client.mcp_access_allowed(self.current_user):
+            self._send_json(403, {"ok": False, "error": mcp_client.MCP_MEMBER_FORBIDDEN_MESSAGE})
+            return
+        qs = parse_qs(urlparse(self.path).query)
+        server_name = (qs.get("server") or [""])[0].strip()
+        if not server_name or server_name not in mcp_client.MCP_SERVERS:
+            available = "、".join(mcp_client.MCP_SERVERS.keys())
+            self._send_json(400, {"ok": False, "error": f"未知的 MCP 服务名 {server_name!r}。可用服务：{available}"})
+            return
+        try:
+            raw_tools = mcp_client.list_mcp_tools(server_name)
+        except mcp_client.McpError as exc:
+            msg = f"MCP 服务连接失败（{exc.code}），请检查该服务命令是否可启动、是否超时"
+            self._send_json(502, {"ok": False, "error": redact_text(msg)})
+            return
+        except Exception:
+            self._send_json(502, {"ok": False, "error": "获取 MCP 工具列表失败，请检查服务运行环境"})
+            return
+        tools = [
+            {
+                "name": str(t.get("name", "")),
+                "description": str(t.get("description") or ""),
+                "inputSchema": t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {},
+            }
+            for t in raw_tools
+            if isinstance(t, dict) and t.get("name")
+        ]
+        self._send_json(200, {"ok": True, "server": server_name, "tools": tools})
+
+    def _handle_export_html(self, data) -> None:
+        if not isinstance(data, dict) or not isinstance(data.get("workflow"), dict):
+            self._send_json(400, {"ok": False, "error": "workflow object is required"})
+            return
+        workflow = data["workflow"]
+        validation = validate_runtime_workflow(workflow)
+        if not validation.is_valid:
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": "工作流未通过导出前校验，请先修复标注的问题",
+                    "validation": {
+                        "is_valid": False,
+                        "errors": [
+                            {"code": issue.code, "path": issue.path, "message": issue.message}
+                            for issue in validation.errors
+                        ],
+                    },
+                },
+            )
+            return
+        try:
+            page = build_export_html(workflow)
+        except OSError:
+            self._send_json(500, {"ok": False, "error": "生成 HTML 失败，请检查安装文件是否完整"})
+            return
+        self._send_json(
+            200,
+            {"ok": True, "filename": export_filename(workflow), "html": page},
+        )
+
     def _handle_validate(self, data) -> None:
         if not isinstance(data, dict) or not isinstance(data.get("workflow"), dict):
             self._send_json(400, {"ok": False, "error": "workflow object is required"})
@@ -1502,6 +1650,20 @@ class QwQHandler(BaseHTTPRequestHandler):
                 },
             )
             return None
+        if not mcp_client.mcp_access_allowed(self.current_user):
+            has_mcp_node = any(
+                isinstance(n, dict)
+                and n.get("type") == "tool"
+                and isinstance(n.get("config"), dict)
+                and n["config"].get("tool_name") == "mcp"
+                for n in (workflow.get("nodes") or [])
+            )
+            if has_mcp_node:
+                self._send_json(
+                    403,
+                    {"ok": False, "error": mcp_client.MCP_MEMBER_FORBIDDEN_MESSAGE, "code": "MCP_FORBIDDEN"},
+                )
+                return None
         return workflow, inputs
 
     @staticmethod
@@ -1540,7 +1702,12 @@ class QwQHandler(BaseHTTPRequestHandler):
         started = time.perf_counter()
         with usage_context() as tracker:
             try:
-                context = execute_workflow(workflow, inputs, llm_fn=llm_fn)
+                context = execute_workflow(
+                    workflow,
+                    inputs,
+                    llm_fn=llm_fn,
+                    allow_mcp=mcp_client.mcp_access_allowed(self.current_user),
+                )
             except ValueError as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
                 return
@@ -1574,6 +1741,7 @@ class QwQHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
+        self._send_export_cors_headers("/api/run/stream")
         self.end_headers()
         self.wfile.flush()
 
@@ -1597,6 +1765,7 @@ class QwQHandler(BaseHTTPRequestHandler):
                     llm_fn=llm_fn,
                     llm_stream_fn=llm_stream_fn,
                     llm_events_fn=llm_events_fn,
+                    allow_mcp=mcp_client.mcp_access_allowed(self.current_user),
                     on_event=lambda event: self._sse_write(
                         event["type"], {k: v for k, v in event.items() if k != "type"}
                     ),
@@ -1656,7 +1825,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return _print_cli(args.cli, result)
 
-    server = ThreadingHTTPServer((args.host, args.port), QwQHandler)
+    server = QwQHTTPServer((args.host, args.port), QwQHandler)
     if os.environ.get("QWQ_AUTH_DISABLED", "") == "1":
         agent = agent_from_env()
         mode = (

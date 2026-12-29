@@ -17,6 +17,8 @@ import json
 import os
 import re
 import shutil
+import tempfile
+import threading
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -40,6 +42,19 @@ _SETTINGS_KEYS = (
 )
 
 _WORKFLOW_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for_path(path: Path) -> threading.RLock:
+    key = str(path.resolve())
+    with _PATH_LOCKS_GUARD:
+        return _PATH_LOCKS.setdefault(key, threading.RLock())
+
+
+def saved_settings_lock() -> threading.RLock:
+    """Process-local lock for an atomic settings read-modify-write cycle."""
+    return _lock_for_path(settings_path())
 
 
 def _now_iso() -> str:
@@ -145,16 +160,34 @@ def _ensure_dir(path: Path) -> None:
 
 
 def _write_private_json(path: Path, payload: Any) -> None:
-    _ensure_dir(path.parent)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    try:
-        os.chmod(temp, 0o600)
-    except OSError:
-        pass
-    os.replace(temp, path)
+    with _lock_for_path(path):
+        _ensure_dir(path.parent)
+        temp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temp:
+                temp_path = Path(temp.name)
+                temp.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+                temp.flush()
+                os.fsync(temp.fileno())
+            try:
+                os.chmod(temp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(temp_path, path)
+            temp_path = None
+        finally:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
 
 
 def load_saved_settings() -> dict[str, Any]:

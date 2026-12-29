@@ -73,6 +73,7 @@
       if (tool === "calculator") return "工具：计算表达式 " + (config.expression || "（未填写）");
       if (tool === "json_pick") return "工具：按路径 " + (config.path || "（未填写）") + " 取值";
       if (tool === "http_get") return "工具：GET " + (config.url || "（未填写）");
+      if (tool === "mcp") return "MCP：" + (config.mcp_server || "未选服务") + " · " + (config.mcp_tool || "未选工具");
       if (tool === "now") return "工具：生成当前时间";
       return "工具：原样回显上游数据";
     }

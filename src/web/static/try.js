@@ -20,6 +20,7 @@
   const runTimeline = $("runTimeline");
   const runMeta = $("runMeta");
   const saveBtn = $("saveBtn");
+  const exportHtmlBtn = $("exportHtmlBtn");
   const saveBanner = $("saveBanner");
   const errorBanner = $("errorBanner");
   const nodeEditorEmpty = $("nodeEditorEmpty");
@@ -53,6 +54,9 @@
   let lastRunUsage = null;
   let issueNodeHighlight = null;
   let lastValidationErrors = [];
+  let mcpServersInfo = null;
+  let mcpServersLoading = null;
+  const mcpToolsCache = {};
   let lastNodeResults = null;
 
   function readDraft() {
@@ -316,6 +320,137 @@
     return el;
   }
 
+  function loadMcpServers(force) {
+    if (!force && mcpServersInfo) return Promise.resolve(mcpServersInfo);
+    if (mcpServersLoading) return mcpServersLoading;
+    mcpServersLoading = fetch("/api/mcp/servers")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data && data.ok) mcpServersInfo = data;
+        else mcpServersInfo = { mcp_enabled: false, servers: [], error: (data && data.error) || "加载 MCP 服务列表失败" };
+        return mcpServersInfo;
+      })
+      .catch(() => {
+        mcpServersInfo = { mcp_enabled: false, servers: [], error: "无法连接 MCP 服务列表接口" };
+        return mcpServersInfo;
+      })
+      .finally(() => { mcpServersLoading = null; });
+    return mcpServersLoading;
+  }
+
+  function schemaHintText(tool) {
+    if (!tool) return "";
+    const schema = tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : {};
+    const props = schema.properties && typeof schema.properties === "object" ? schema.properties : {};
+    const required = Array.isArray(schema.required) ? schema.required : [];
+    const lines = ["参数 schema（inputSchema）："];
+    const keys = Object.keys(props);
+    if (!keys.length) lines.push("（无参数说明）");
+    keys.forEach((k) => {
+      const p = props[k] && typeof props[k] === "object" ? props[k] : {};
+      const reqText = required.indexOf(k) !== -1 ? "必填" : "可选";
+      lines.push(`- ${k}（${p.type || "any"}，${reqText}）${p.description ? "：" + p.description : ""}`);
+    });
+    return lines.join("\n");
+  }
+
+  function renderMcpEditor(node, config, mcpEnabled) {
+    const box = document.createElement("div");
+    box.id = "edit-mcp-box";
+    box.className = "mcp-editor";
+
+    const servers = (mcpServersInfo && Array.isArray(mcpServersInfo.servers)) ? mcpServersInfo.servers : [];
+    const serverOptions = servers.map((s) => [s.name, `${s.name} — ${s.description || s.name}`]);
+    if (!serverOptions.length) serverOptions.push(["local_tools", "local_tools（默认演示服务）"]);
+    const currentServer = config.mcp_server || serverOptions[0][0];
+    const serverSelect = fieldSelect("edit-mcp-server", serverOptions, currentServer);
+    box.appendChild(makeField("edit-mcp-server", "MCP 服务（mcp_server）", serverSelect, "选择外部 MCP 服务（来源于 /api/mcp/servers）。"));
+
+    const toolRow = document.createElement("div");
+    toolRow.className = "row";
+    const toolSelect = fieldSelect("edit-mcp-tool", [], config.mcp_tool || "");
+    const fetchBtn = document.createElement("button");
+    fetchBtn.type = "button";
+    fetchBtn.id = "edit-mcp-fetch-tools";
+    fetchBtn.className = "btn btn-ghost btn-small";
+    fetchBtn.textContent = "获取工具列表";
+    toolRow.appendChild(toolSelect);
+    toolRow.appendChild(fetchBtn);
+    box.appendChild(makeField("edit-mcp-tool", "外部工具（mcp_tool）", toolRow, "点击「获取工具列表」从 MCP 服务实时拉取工具并选择。注意不要把工具名填进工具类型。"));
+
+    const schemaHint = document.createElement("div");
+    schemaHint.id = "edit-mcp-schema";
+    schemaHint.className = "mcp-schema-hint";
+    box.appendChild(schemaHint);
+
+    const argsValue = config.arguments !== undefined && config.arguments !== null
+      ? JSON.stringify(config.arguments, null, 2)
+      : "{}";
+    const argsInput = fieldTextarea("edit-mcp-arguments", argsValue, 5, '{"text": "{变量}"}');
+    box.appendChild(
+      makeField("edit-mcp-arguments", "参数 JSON（arguments）", argsInput, 'JSON 对象；字符串值支持 {变量} 或 {a.b} 点路径占位（取到空值会报错且不重试）。')
+    );
+
+    if (!mcpEnabled && mcpServersInfo) {
+      const warn = document.createElement("div");
+      warn.className = "banner";
+      warn.textContent = "管理员未开放成员使用 MCP 本地工具";
+      box.appendChild(warn);
+    }
+
+    let activeToolSelect = toolSelect;
+    function populateTools(preferName, autoFirst) {
+      const list = mcpToolsCache[serverSelect.value] || [];
+      const opts = list.map((t) => [t.name, `${t.name} — ${(t.description || "").slice(0, 30)}`]);
+      let targetVal = preferName !== undefined ? preferName : activeToolSelect.value;
+      if (autoFirst && list.length && !list.some((t) => t.name === targetVal)) targetVal = list[0].name;
+      const rebuilt = fieldSelect("edit-mcp-tool", opts, targetVal);
+      activeToolSelect.replaceWith(rebuilt);
+      rebuilt.addEventListener("change", updateSchemaHint);
+      updateSchemaHint(rebuilt);
+      return rebuilt;
+    }
+    function updateSchemaHint(sel) {
+      const s = sel || activeToolSelect;
+      const list = mcpToolsCache[serverSelect.value] || [];
+      const found = list.find((t) => t.name === s.value);
+      if (found) {
+        schemaHint.textContent = `${found.description || "（无说明）"}\n${schemaHintText(found)}`;
+      } else {
+        schemaHint.textContent = s.value
+          ? `当前配置外部工具：${s.value}。点击「获取工具列表」查看它的参数 schema 和可选工具。`
+          : "尚未选择外部工具。点击「获取工具列表」加载并选择。";
+      }
+    }
+
+    toolSelect.addEventListener("change", () => updateSchemaHint(toolSelect));
+    serverSelect.addEventListener("change", () => {
+      activeToolSelect = populateTools("", true);
+      updateSchemaHint(activeToolSelect);
+    });
+    fetchBtn.addEventListener("click", async () => {
+      fetchBtn.disabled = true;
+      schemaHint.textContent = "正在从 MCP 服务拉取工具列表（首次启动子进程可能需要几秒）…";
+      try {
+        const res = await fetch("/api/mcp/tools?server=" + encodeURIComponent(serverSelect.value));
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error((data && data.error) || `HTTP ${res.status}`);
+        }
+        mcpToolsCache[serverSelect.value] = Array.isArray(data.tools) ? data.tools : [];
+        activeToolSelect = populateTools(activeToolSelect.value, true);
+        updateSchemaHint(activeToolSelect);
+      } catch (err) {
+        schemaHint.textContent = "获取工具列表失败：" + (err && err.message ? err.message : String(err));
+      } finally {
+        fetchBtn.disabled = false;
+      }
+    });
+
+    activeToolSelect = populateTools(config.mcp_tool || "", false);
+    return box;
+  }
+
   function renderConfigFields(node) {
     editConfigFields.innerHTML = "";
     delete editConfigFields.dataset.promptKey;
@@ -344,6 +479,13 @@
 
     if (type === "tool") {
       const tool = config.tool_name || config.tool || "echo";
+      if (!mcpServersInfo) {
+        loadMcpServers(false).then(() => {
+          if (editorNodeId === node.id) renderConfigFields(node);
+        });
+      }
+      const mcpEnabled = !mcpServersInfo || mcpServersInfo.mcp_enabled !== false;
+      const mcpLabel = mcpEnabled ? "mcp · 调用外部 MCP 工具" : "mcp · 调用外部 MCP 工具（未开放）";
       const toolSelect = fieldSelect(
         "edit-tool-name",
         [
@@ -352,9 +494,12 @@
           ["calculator", "calculator · 计算表达式"],
           ["json_pick", "json_pick · 按路径取值"],
           ["http_get", "http_get · GET 请求"],
+          ["mcp", mcpLabel],
         ],
         tool
       );
+      const mcpOpt = toolSelect.querySelector('option[value="mcp"]');
+      if (mcpOpt && !mcpEnabled) mcpOpt.disabled = true;
       editConfigFields.appendChild(
         makeField("edit-tool-name", "工具类型", toolSelect, "选择工具后只会用到下方对应的参数。")
       );
@@ -376,13 +521,16 @@
         fieldInput("edit-tool-url", config.url || "", "例如 https://example.com/data"),
         "http_get 会请求这个地址，可用 {变量} 插入上游数据。"
       );
+      const mcpEditor = renderMcpEditor(node, config, mcpEnabled);
       editConfigFields.appendChild(expressionField);
       editConfigFields.appendChild(pathField);
       editConfigFields.appendChild(urlField);
+      editConfigFields.appendChild(mcpEditor);
       const syncToolFields = () => {
         expressionField.classList.toggle("hidden", toolSelect.value !== "calculator");
         pathField.classList.toggle("hidden", toolSelect.value !== "json_pick");
         urlField.classList.toggle("hidden", toolSelect.value !== "http_get");
+        mcpEditor.classList.toggle("hidden", toolSelect.value !== "mcp");
       };
       toolSelect.addEventListener("change", syncToolFields);
       syncToolFields();
@@ -624,6 +772,29 @@
         config.url = readFieldValue("edit-tool-url");
         if (!config.url) problems.push("http_get 需要请求 URL");
         else if (!/^https?:\/\//i.test(config.url)) problems.push("http_get URL 需要以 http:// 或 https:// 开头");
+      } else if (config.tool_name === "mcp") {
+        config.mcp_server = readFieldValue("edit-mcp-server");
+        config.mcp_tool = readFieldValue("edit-mcp-tool");
+        if (mcpServersInfo && !mcpServersInfo.mcp_enabled) {
+          problems.push("管理员未开放成员使用 MCP 本地工具");
+        }
+        if (!config.mcp_server) problems.push("MCP 服务（mcp_server）不能为空");
+        if (!config.mcp_tool) problems.push("MCP 外部工具名（mcp_tool）不能为空，请点击「获取工具列表」后选择");
+        const rawArgs = readFieldValue("edit-mcp-arguments");
+        if (!rawArgs) {
+          config.arguments = {};
+        } else {
+          try {
+            const parsed = JSON.parse(rawArgs);
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              problems.push("MCP 参数 arguments 必须是 JSON 对象（字典），不能是数组或标量");
+            } else {
+              config.arguments = parsed;
+            }
+          } catch (err) {
+            problems.push("MCP 参数 arguments 不是合法 JSON：" + (err && err.message ? err.message : String(err)));
+          }
+        }
       }
     } else if (target.type === "condition") {
       const oldTrue = config.true_label;
@@ -1537,6 +1708,44 @@
     }
   }
 
+  async function exportHtml() {
+    if (!currentWorkflow) return;
+    clearError();
+    exportHtmlBtn.disabled = true;
+    try {
+      const validation = await validateAndReport(currentWorkflow, false);
+      if (!validation || !validation.is_valid) return;
+      const res = await fetch("/api/export/html", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workflow: currentWorkflow }),
+      });
+      let data;
+      try {
+        data = await res.json();
+      } catch (err) {
+        throw new Error(`服务器返回了非 JSON 响应（HTTP ${res.status}）`);
+      }
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || `导出失败（HTTP ${res.status}）`);
+      }
+      const blob = new Blob([data.html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = data.filename || "QwQ工作流.html";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showSaveBanner("已导出独立 HTML，可保存到桌面或文件夹后双击打开。");
+    } catch (err) {
+      showError(err && err.message ? err.message : String(err));
+    } finally {
+      exportHtmlBtn.disabled = false;
+    }
+  }
+
   async function saveWorkflow() {
     if (!currentWorkflow) return;
     clearError();
@@ -1593,6 +1802,7 @@
     renderGraph(null);
     renderRunInputs(currentWorkflow, draft.requirement || "");
     saveBtn.addEventListener("click", saveWorkflow);
+    exportHtmlBtn.addEventListener("click", exportHtml);
     runBtn.addEventListener("click", runWorkflow);
     nodeForm.addEventListener("submit", applyNodeEdit);
     cancelNodeBtn.addEventListener("click", closeNodeEditor);

@@ -52,6 +52,7 @@ from src.agents.workflow_ir_agent import (
     WorkflowParseError,
     extract_json_object,
 )
+from src.core import mcp_client
 from src.validators.workflow_validator import validate_workflow
 
 LLMFn = Callable[[list[dict[str, str]]], str]
@@ -647,7 +648,22 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _run_tool_node(node: dict[str, Any], scope: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+def _render_mcp_arguments(value: Any, scope: dict[str, Any]) -> Any:
+    if isinstance(value, str):
+        return render_template(value, scope)
+    if isinstance(value, dict):
+        return {k: _render_mcp_arguments(v, scope) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_render_mcp_arguments(item, scope) for item in value]
+    return value
+
+
+def _run_tool_node(
+    node: dict[str, Any],
+    scope: dict[str, Any],
+    config: dict[str, Any],
+    allow_mcp: bool = True,
+) -> dict[str, Any]:
     tool_name = str(config.get("tool_name") or config.get("tool") or "echo").strip()
     if tool_name == "echo":
         return _shape_outputs(node, {"text": json.dumps(scope, ensure_ascii=False, default=str)})
@@ -687,8 +703,67 @@ def _run_tool_node(node: dict[str, Any], scope: dict[str, Any], config: dict[str
                 return _shape_outputs(node, {"status": response.status, "text": text})
         except (urllib.error.URLError, urllib.error.HTTPError, OSError) as exc:
             raise NodeExecutionError(f"http_get failed: {exc}", code="TOOL_REQUEST_FAILED", retryable=True) from exc
+    if tool_name == "mcp":
+        if not allow_mcp:
+            raise NodeExecutionError(
+                mcp_client.MCP_MEMBER_FORBIDDEN_MESSAGE,
+                code="MCP_FORBIDDEN",
+                retryable=False,
+            )
+        server_name = str(config.get("mcp_server") or "").strip()
+        mcp_tool = str(config.get("mcp_tool") or "").strip()
+        if not server_name or server_name not in mcp_client.MCP_SERVERS:
+            raise NodeExecutionError(
+                f"MCP 服务 {server_name!r} 不在已配置服务列表中",
+                code="INVALID_MCP_SERVER",
+                retryable=False,
+            )
+        if not mcp_tool:
+            raise NodeExecutionError(
+                "MCP 节点缺少非空的 config.mcp_tool",
+                code="INVALID_MCP_TOOL",
+                retryable=False,
+            )
+        raw_args = config.get("arguments", {})
+        if raw_args is None:
+            raw_args = {}
+        if not isinstance(raw_args, dict):
+            raise NodeExecutionError(
+                "MCP config.arguments 必须是 JSON 对象",
+                code="INVALID_MCP_ARGUMENTS",
+                retryable=False,
+            )
+        rendered_args = _render_mcp_arguments(raw_args, scope)
+        try:
+            mcp_result = mcp_client.call_mcp_tool(mcp_tool, rendered_args, server_name=server_name)
+        except mcp_client.McpError as exc:
+            if exc.code == "TIMEOUT":
+                err_code, retryable = "MCP_TIMEOUT", True
+            elif exc.code in ("SPAWN_FAILED", "PROCESS_EXITED", "BROKEN_PIPE", "UNKNOWN_SERVER"):
+                err_code, retryable = f"MCP_{exc.code}", False
+            else:
+                err_code, retryable = "MCP_TRANSPORT_ERROR", False
+            raise NodeExecutionError(
+                f"MCP 调用失败：{exc}",
+                code=err_code,
+                retryable=retryable,
+            ) from exc
+        if not isinstance(mcp_result, dict) or mcp_result.get("isError"):
+            detail = mcp_client.extract_text(mcp_result if isinstance(mcp_result, dict) else {})
+            raise NodeExecutionError(
+                f"MCP 工具返回错误：{detail or '未知外部工具错误'}",
+                code="MCP_TOOL_ERROR",
+                retryable=False,
+            )
+        text = mcp_client.extract_text(mcp_result)
+        parsed: Any = text
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            parsed = text
+        return _shape_outputs(node, {"text": text, "result": parsed})
     raise NodeExecutionError(
-        f"unknown tool_name {tool_name!r}; available: echo, now, calculator, json_pick, http_get",
+        f"unknown tool_name {tool_name!r}; available: echo, now, calculator, json_pick, http_get, mcp",
         code="UNKNOWN_TOOL",
     )
 
@@ -821,6 +896,7 @@ def execute_workflow(
     llm_stream_fn: LLMStreamFn | None = None,
     llm_events_fn: LLMEventsFn | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
+    allow_mcp: bool = True,
 ) -> dict[str, Any]:
     """Execute a validated Workflow IR and return an Execution Context.
 
@@ -964,7 +1040,7 @@ def execute_workflow(
                         ),
                     )
                 elif node_type == "tool":
-                    outputs = _run_tool_node(node, scope, config)
+                    outputs = _run_tool_node(node, scope, config, allow_mcp=allow_mcp)
                 elif node_type == "transform":
                     outputs = _run_transform_node(node, scope, config)
                 elif node_type == "validation":
