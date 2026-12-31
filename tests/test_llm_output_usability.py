@@ -98,6 +98,37 @@ class LlmOutputUsabilityTest(unittest.TestCase):
         self.assertEqual(node["outputs"], {})
         self.assertEqual(context["outputs"], {})
 
+    def test_literal_newlines_and_unicode_escapes_are_decoded(self) -> None:
+        raw = (
+            '{"lesson_plan_title": "\\u300a\\u5cb3\\u9633\\u697c\\u8bb0\\u300b教案", '
+            '"lesson_plan": "# 教学目标\n一、理解文章主旨。\n\n# 教学过程\n教师范读，学生齐读。"}'
+        )
+        context = execute_workflow(lesson_schema_workflow(), {}, llm_fn=lambda _: raw)
+        self.assertEqual(context["status"], "succeeded", msg=str(context))
+        self.assertEqual(context["outputs"]["lesson_plan_title"], "《岳阳楼记》教案")
+        body = context["outputs"]["lesson_plan"]
+        self.assertIn("# 教学目标\n一、理解文章主旨。\n\n# 教学过程", body)
+        self.assertNotIn("\\n", body)
+        self.assertNotRegex(body, r"\\u[0-9a-fA-F]{4}")
+
+    def test_double_encoded_lesson_body_is_unwrapped(self) -> None:
+        inner = {
+            "lesson_plan_title": "《背影》教案",
+            "lesson_plan": "# 《背影》教案\n\n## 教学目标\n体会父子深情。\n\n## 教学过程\n朗读并赏析细节。",
+        }
+        outer = json.dumps(
+            {
+                "lesson_plan_title": inner["lesson_plan_title"],
+                "lesson_plan": json.dumps(inner, ensure_ascii=False),
+            },
+            ensure_ascii=False,
+        )
+        context = execute_workflow(lesson_schema_workflow(), {}, llm_fn=lambda _: outer)
+        self.assertEqual(context["status"], "succeeded", msg=str(context))
+        self.assertEqual(context["outputs"]["lesson_plan"], inner["lesson_plan"])
+        self.assertNotIn('{"lesson_plan', context["outputs"]["lesson_plan"])
+        self.assertNotIn("\\n", context["outputs"]["lesson_plan"])
+
     def test_single_declared_string_still_accepts_plain_text(self) -> None:
         wf = {
             "id": "wf_single",

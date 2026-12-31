@@ -1256,19 +1256,72 @@
   }
 
   function renderLessonDocument(outputs) {
-    let body = typeof outputs.lesson_plan === "string" && outputs.lesson_plan.trim() ? outputs.lesson_plan : "";
-    let title = typeof outputs.lesson_plan_title === "string" ? outputs.lesson_plan_title : "";
-    const candidates = Object.values(outputs || {});
-    for (const value of candidates) {
-      if (typeof value !== "string" || !value.trim().startsWith("{")) continue;
-      try {
-        const parsed = JSON.parse(value);
-        if (parsed && typeof parsed.lesson_plan === "string" && parsed.lesson_plan.trim()) {
-          if (!body || body === "null") body = parsed.lesson_plan;
-          if (!title || title.startsWith("{")) title = parsed.lesson_plan_title || title;
+    const records = [];
+    const visited = new Set();
+    const parseJson = (text) => {
+      try { return JSON.parse(text); } catch (err) { /* 继续尝试修复模型输出的控制字符。 */ }
+      let normalized = "";
+      let inString = false;
+      let escaped = false;
+      // 只转义 JSON 字符串内部的裸换行、回车和 Tab，不改动中文及正文内容。
+      for (const char of text) {
+        let outputChar = char;
+        if (inString && !escaped) {
+          if (char === "\n") outputChar = "\\n";
+          else if (char === "\r") outputChar = "\\r";
+          else if (char === "\t") outputChar = "\\t";
         }
-      } catch (err) { /* plain text */ }
-    }
+        normalized += outputChar;
+        if (char === '"' && !escaped) inString = !inString;
+        escaped = char === "\\" && !escaped;
+      }
+      try { return JSON.parse(normalized); } catch (err) { return null; }
+    };
+    const collectRecords = (value, depth) => {
+      if (depth > 6 || value === null || value === undefined) return;
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return;
+        const parsed = parseJson(trimmed);
+        if (parsed !== null) collectRecords(parsed, depth + 1);
+        return;
+      }
+      if (typeof value !== "object" || visited.has(value)) return;
+      visited.add(value);
+      if (Array.isArray(value)) {
+        value.forEach((item) => collectRecords(item, depth + 1));
+        return;
+      }
+      records.push(value);
+      Object.values(value).forEach((item) => collectRecords(item, depth + 1));
+    };
+    collectRecords(outputs || {}, 0);
+
+    const normalizeText = (value) => {
+      let text = String(value || "").replace(/\r\n?/g, "\n").trim();
+      // JSON.parse 通常会完成这些转换；这里兜底处理已经双重编码的正文字符串。
+      if (!text.includes("\n") && /\\[nrt]/.test(text)) {
+        text = text.replace(/\\n/g, "\n").replace(/\\r/g, "\r").replace(/\\t/g, "\t");
+      }
+      return text.replace(/\\u([\da-f]{4})/gi, (match, hex) => String.fromCharCode(parseInt(hex, 16)));
+    };
+    const isJsonText = (value) => /^[{[]/.test(value.trim());
+    let body = "";
+    let title = "";
+    records.forEach((record) => {
+      Object.entries(record).forEach(([key, value]) => {
+        if (typeof value !== "string" || !value.trim()) return;
+        const text = normalizeText(value);
+        const normalizedKey = key.toLowerCase();
+        const isLessonBody = normalizedKey === "lesson_plan" || (
+          ["lesson_content", "teaching_design", "document", "content", "markdown", "body"].includes(normalizedKey)
+          && /教案|教学设计|教学目标|教学过程|教学重难点/.test(text)
+        );
+        // 外层字段若仍是一整段 JSON，跳过它，优先使用内层提取出的真正正文。
+        if (isLessonBody && !isJsonText(text) && text.length > body.length) body = text;
+        if (!title && ["lesson_plan_title", "title"].includes(normalizedKey) && !isJsonText(text)) title = text;
+      });
+    });
     if (!body.trim() || body.trim() === "null") return false;
     if (!title.trim() || title.startsWith("{") || title.length > 100) {
       const heading = /^#{1,6}\s+([^\n]+)/m.exec(body);

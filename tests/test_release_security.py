@@ -66,10 +66,11 @@ class ReleaseSecurityTest(unittest.TestCase):
                     self.assertFalse(rel.endswith((".db", ".sqlite", ".log", ".pyc", ".key")))
                 for info in zf.infolist():
                     if not info.filename.endswith("/"):
+                        content = zf.read(info.filename).decode("utf-8", errors="ignore")
                         self.assertFalse(
-                            "/Users/" in zf.read(info.filename).decode("utf-8", errors="ignore")
-                            or "fictional-user" in zf.read(info.filename).decode("utf-8", errors="ignore")
-                            or "示例姓名" in zf.read(info.filename).decode("utf-8", errors="ignore"),
+                            "/Users/" in content
+                            or "fictional-user" in content
+                            or "示例姓名" in content,
                             info.filename,
                         )
                 zf.extractall(extract_root)

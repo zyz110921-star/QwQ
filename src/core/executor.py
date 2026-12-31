@@ -554,11 +554,13 @@ def _decode_json_value(text: str) -> Any:
     stripped = text.strip()
     if not stripped:
         return None
+    # 部分模型会在 JSON 字符串值中直接写入换行或制表符。
+    # strict=False 只放宽这类控制字符，正常的 \n 与 \uXXXX 仍由标准解码器还原。
     try:
-        return json.loads(stripped)
+        return json.loads(stripped, strict=False)
     except (TypeError, ValueError):
         pass
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(strict=False)
     for index, ch in enumerate(stripped):
         if ch not in "{[":
             continue
@@ -641,6 +643,23 @@ def _parse_llm_structured_output(content: str, schema: list[Any]) -> dict[str, A
             decoded = _decode_json_value(value)
             if isinstance(decoded, list if kind == "array" else dict):
                 merged[name] = decoded
+
+    # 模型有时会把完整 JSON 再编码进某一个字符串字段。只解开这一层包装，
+    # 不把 JSON 原文当教案正文，也不覆盖已经从内层对象取得的干净字段。
+    for name in names:
+        value = merged.get(name)
+        if not isinstance(value, str) or not value.lstrip().startswith("{"):
+            continue
+        nested = _decode_json_value(value)
+        if not isinstance(nested, dict):
+            continue
+        for nested_name in names:
+            nested_value = nested.get(nested_name)
+            current_value = merged.get(nested_name)
+            if not _has_output_value(nested_value):
+                continue
+            if not _has_output_value(current_value) or current_value == value:
+                merged[nested_name] = nested_value
 
     if "lesson_plan" in names:
         body = merged.get("lesson_plan")
