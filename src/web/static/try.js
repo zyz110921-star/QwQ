@@ -1408,13 +1408,34 @@
       btn.textContent = text;
       btn.addEventListener("click", handler);
       actions.appendChild(btn);
+      return btn;
     };
+    const platform = (() => {
+      const raw = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+      const value = String(raw).toLowerCase();
+      if (value.includes("mac")) return "mac";
+      if (value.includes("win")) return "win";
+      return "other";
+    })();
+    const openHint = platform === "mac"
+      ? "macOS 可用 Pages、WPS 或 Word 打开"
+      : platform === "win"
+        ? "Windows 可用 Word 或 WPS 打开"
+        : "可用 Word、WPS、Pages 等打开";
     addButton("复制到 Word", true, (e) => copyValue(plain, e.currentTarget, "复制到 Word"));
-    addButton("下载 Word", false, () => {
-      const bodyHtml = docBody.innerHTML;
-      const wordHtml = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta charset="utf-8"><title>' + cleanTitle.replace(/[<>]/g, "") + '</title><style>body{font-family:SimSun,宋体,serif;line-height:1.75;font-size:12pt}h2,h3,h4{font-family:Microsoft YaHei,黑体,sans-serif}</style></head><body>' + bodyHtml + '</body></html>';
-      download(cleanTitle + ".doc", wordHtml, "application/msword;charset=utf-8");
+    const wordButton = addButton("下载 Word (.docx)", false, (e) => {
+      if (!window.QwQDocx) {
+        e.currentTarget.textContent = "文档导出组件未加载";
+        return;
+      }
+      const bytes = window.QwQDocx.buildDocx(docBody);
+      download(
+        cleanTitle + ".docx",
+        bytes,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      );
     });
+    wordButton.title = openHint;
     addButton("下载 Markdown", false, () => download(cleanTitle + ".md", body, "text/markdown;charset=utf-8"));
     addButton("打印教案", false, () => {
       const win = window.open("", "_blank");
@@ -1428,7 +1449,7 @@
     card.appendChild(head);
     const meta = document.createElement("div");
     meta.className = "lesson-meta";
-    meta.textContent = `共 ${plain.length} 字 · 完整正文已展示 · 原始字段与 JSON 在下方折叠保留`;
+    meta.textContent = `共 ${plain.length} 字 · 完整正文已展示 · .docx 格式：${openHint} · 原始字段与 JSON 在下方折叠保留`;
     card.appendChild(meta);
     const docBody = document.createElement("div");
     docBody.className = "lesson-document";

@@ -115,6 +115,7 @@ _ASSET_ROUTES = {
     "/common.js": "common.js",
     "/graph.js": "graph.js",
     "/mindmap.js": "mindmap.js",
+    "/docx_export.js": "docx_export.js",
     "/try.js": "try.js",
     "/workflows.js": "workflows.js",
     "/settings.js": "settings.js",

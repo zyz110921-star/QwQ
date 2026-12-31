@@ -9,7 +9,7 @@ QwQ 是一个可本地部署的工作流应用：用户描述需求后，系统�
 - 需求 → Workflow IR 生成：支持流式内容、思考过程展示、自动结构修复与目标交付物防跑偏（例如要求教案时不替换成思维导图）。
 - 运行前防呆：孤立节点、环、分支 label、工具白名单、必填 config、模板路径、MCP 参数与权限检查；未通过不调用运行模型。
 - 五类节点：`llm`、`tool`、`transform`、`condition`、`validation`；支持受限表达式、点路径模板、条件跳过与 Execution Context。
-- LLM 输出可用性：自动解开二次编码 JSON；多字段输出缺失时明确报错并按策略重试，不以 `null` 冒充成功；教案类长文支持干净正文展示、复制与 Word / Markdown 下载。
+- LLM 输出可用性：自动解开二次编码 JSON；多字段输出缺失时明确报错并按策略重试，不以 `null` 冒充成功；教案类长文支持干净正文展示、复制与通用 `.docx` / Markdown 下载（.docx 在 macOS 可用 Pages、WPS 或 Word 打开，Windows 可用 Word/WPS 打开）。
 - 工具：内置 `echo`、`now`、`calculator`、`json_pick`、`http_get`（默认拦截内网/回环目标），以及 `tool_name: "mcp"` 网关工具（stdio MCP `tools/list` / `tools/call`）。
 - 工作流复用：工作流库本地保存；可导出双模式 `.html`（独立页面离线运行，或按需连接本机 QwQ 服务运行 MCP）。
 - 本地多用户安全：PBKDF2 密码哈希、哈希会话令牌、HttpOnly/SameSite Cookie、邀请制注册、配额、角色隔离、AES-256-GCM 凭据加密与主密钥 0600 权限。

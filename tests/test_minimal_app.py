@@ -372,6 +372,18 @@ class ServerHttpTest(unittest.TestCase):
         self.assertIn("今天想自动化什么", html)
         self.assertIn("/app.js", html)
 
+    def test_docx_export_asset_served_and_wired_into_try_page(self) -> None:
+        with urllib.request.urlopen(self._url("/docx_export.js"), timeout=5) as response:
+            script = response.read().decode("utf-8")
+        self.assertIn("QwQDocx", script)
+        self.assertIn(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            script,
+        )
+        with urllib.request.urlopen(self._url("/try"), timeout=5) as response:
+            html = response.read().decode("utf-8")
+        self.assertIn("/docx_export.js", html)
+
     def test_generate_endpoint_returns_valid_workflow(self) -> None:
         request = urllib.request.Request(
             self._url("/api/generate"),
