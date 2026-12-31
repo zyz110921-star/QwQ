@@ -955,3 +955,28 @@ body.has-result .hint { display: none; }
 .cost-item-label { color: var(--ink); }
 .cost-item-amount { white-space: nowrap; }
 .cost-note { margin: 9px 0 0; color: var(--faint); font-size: 11px; }
+
+
+/* Readable teacher-ready lesson deliverable (only affects final output). */
+.lesson-deliverable { padding: 20px 22px; border: 1px solid #d8cfc0; background: #fffefa; }
+.lesson-deliverable-head { align-items: center; flex-wrap: wrap; gap: 12px; }
+.lesson-label { font-size: 13px; font-weight: 700; color: #3f7a5b; }
+.lesson-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.lesson-meta { color: var(--muted); font-size: 12px; margin: 8px 0 16px; padding-bottom: 10px; border-bottom: 1px solid #ece5d8; }
+.lesson-document { color: #2c2925; font-size: 14px; line-height: 1.85; }
+.lesson-document .lesson-h { font-family: var(--sans); color: #24211d; margin: 20px 0 8px; line-height: 1.4; }
+.lesson-document .lesson-h3 { font-size: 20px; margin-top: 4px; }
+.lesson-document .lesson-h4 { font-size: 15px; margin-top: 14px; }
+.lesson-paragraph { margin: 7px 0; }
+.lesson-list { margin: 6px 0 10px; padding-left: 24px; }
+.lesson-list li { margin: 4px 0; }
+.lesson-table { width: 100%; border-collapse: collapse; margin: 10px 0 14px; font-size: 13px; }
+.lesson-table th, .lesson-table td { border: 1px solid #dcd5c8; padding: 7px 9px; text-align: left; vertical-align: top; }
+.lesson-table th { background: #f3efe7; font-weight: 650; }
+.lesson-raw { margin-top: 18px; }
+.lesson-raw-field { margin-top: 10px; }
+.lesson-raw-field pre { white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; background: #f6f2ea; padding: 10px; font-size: 11px; }
+.timeline-raw-details, .node-run-raw { margin-top: 5px; font-size: 11px; color: var(--muted); }
+.timeline-raw-details pre, .node-run-raw pre { white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; background: #f7f4ee; padding: 8px; color: #4d4840; }
+.timeline-raw-details .thinking { white-space: pre-wrap; font-size: 11px; color: var(--muted); max-height: 200px; overflow: auto; margin: 6px 0; }
+@media (max-width: 640px) { .lesson-deliverable { padding: 14px; } }

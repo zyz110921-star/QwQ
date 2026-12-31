@@ -161,30 +161,44 @@ class HtmlExportHttpTest(unittest.TestCase):
         self.assertFalse(data["validation"]["is_valid"])
         self.assertTrue(data["validation"]["errors"])
 
-    def test_file_origin_can_preflight_and_run_on_local_no_auth_server(self) -> None:
-        status, _, headers = self.request("OPTIONS", "/api/run/stream", origin="null")
-        self.assertEqual(status, 204)
-        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "null")
-        self.assertIn("POST", headers.get("Access-Control-Allow-Methods", ""))
-        self.assertIn("Content-Type", headers.get("Access-Control-Allow-Headers", ""))
-
-        status, data, headers = self.request(
-            "POST",
-            "/api/run",
-            {"workflow": make_workflow(), "inputs": {"name": "本地文件"}},
-            origin="null",
-        )
-        self.assertEqual(status, 200, msg=str(data))
-        self.assertEqual(data["context"]["status"], "succeeded")
-        self.assertEqual(data["context"]["outputs"]["result"], "你好，本地文件！")
-        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "null")
-
-    def test_loopback_origin_allowed_but_external_origin_rejected(self) -> None:
+    def test_local_cors_is_closed_by_default(self) -> None:
+        status, data, headers = self.request("OPTIONS", "/api/run/stream", origin="null")
+        self.assertEqual(status, 403)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        self.assertFalse(data["ok"])
         status, _, headers = self.request(
             "OPTIONS", "/api/run/stream", origin="http://localhost:8896"
         )
-        self.assertEqual(status, 204)
-        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "http://localhost:8896")
+        self.assertEqual(status, 403)
+
+    def test_file_origin_can_preflight_and_run_on_local_no_auth_server(self) -> None:
+        with mock.patch.dict(os.environ, {"QWQ_EXPORT_LOCAL_CORS": "1"}, clear=False):
+            status, _, headers = self.request("OPTIONS", "/api/run/stream", origin="null")
+            self.assertEqual(status, 204)
+            self.assertEqual(headers.get("Access-Control-Allow-Origin"), "null")
+            self.assertIn("POST", headers.get("Access-Control-Allow-Methods", ""))
+            self.assertIn("Content-Type", headers.get("Access-Control-Allow-Headers", ""))
+
+            status, data, headers = self.request(
+                "POST",
+                "/api/run",
+                {"workflow": make_workflow(), "inputs": {"name": "本地文件"}},
+                origin="null",
+            )
+            self.assertEqual(status, 200, msg=str(data))
+            self.assertEqual(data["context"]["status"], "succeeded")
+            self.assertEqual(data["context"]["outputs"]["result"], "你好，本地文件！")
+            self.assertEqual(headers.get("Access-Control-Allow-Origin"), "null")
+
+    def test_loopback_origin_allowed_but_external_origin_rejected(self) -> None:
+        with mock.patch.dict(os.environ, {"QWQ_EXPORT_LOCAL_CORS": "1"}, clear=False):
+            status, _, headers = self.request(
+                "OPTIONS", "/api/run/stream", origin="http://localhost:8896"
+            )
+            self.assertEqual(status, 204)
+            self.assertEqual(
+                headers.get("Access-Control-Allow-Origin"), "http://localhost:8896"
+            )
 
         status, data, headers = self.request(
             "OPTIONS", "/api/run/stream", origin="https://evil.example"

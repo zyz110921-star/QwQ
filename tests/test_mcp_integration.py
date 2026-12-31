@@ -78,7 +78,14 @@ class _WebHandler(BaseHTTPRequestHandler):
 
 class McpStaticValidationTest(unittest.TestCase):
     def setUp(self) -> None:
-        self._env = mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"}, clear=False)
+        self._env = mock.patch.dict(
+            os.environ,
+            {
+                "no_proxy": "*",
+                "NO_PROXY": "*",
+            },
+            clear=False,
+        )
         self._env.start()
 
     def tearDown(self) -> None:
@@ -137,7 +144,16 @@ class McpStaticValidationTest(unittest.TestCase):
 
 class McpExecutorIntegrationTest(unittest.TestCase):
     def setUp(self) -> None:
-        self._env = mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"}, clear=False)
+        self._env = mock.patch.dict(
+            os.environ,
+            {
+                "no_proxy": "*",
+                "NO_PROXY": "*",
+                # fetch_web_text tests use a loopback fixture server.
+                "QWQ_MCP_ALLOW_PRIVATE_FETCH": "1",
+            },
+            clear=False,
+        )
         self._env.start()
 
     def tearDown(self) -> None:

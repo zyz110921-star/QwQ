@@ -13,7 +13,14 @@ import sys
 import urllib.error
 import urllib.request
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.core import net_guard  # noqa: E402
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -106,6 +113,16 @@ def _ssl_context() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=certifi.where())
 
 
+def _private_fetch_allowed() -> bool:
+    """Escape hatch for local tests/development; off by default."""
+    return os.environ.get("QWQ_MCP_ALLOW_PRIVATE_FETCH", "") == "1"
+
+
+def _check_public_url(url: str) -> None:
+    if not _private_fetch_allowed():
+        net_guard.validate_public_url(url)
+
+
 def _do_fetch_web_text(arguments: dict[str, Any]) -> dict[str, Any]:
     url = arguments.get("url")
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
@@ -114,11 +131,17 @@ def _do_fetch_web_text(arguments: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(max_chars, int) or max_chars <= 0:
         max_chars = 3000
     try:
+        _check_public_url(url)
         req = urllib.request.Request(url, headers={"User-Agent": "QwQ-MCP-Demo/0.1"})
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
-            urllib.request.HTTPSHandler(context=_ssl_context()),
-        )
+        if _private_fetch_allowed():
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),
+                urllib.request.HTTPSHandler(context=_ssl_context()),
+            )
+        else:
+            opener = net_guard.public_opener_for(
+                url, context=_ssl_context(), proxies=False
+            )
         with opener.open(req, timeout=12) as resp:
             raw = resp.read(400_000)
         html = raw.decode("utf-8", "replace")
@@ -126,7 +149,7 @@ def _do_fetch_web_text(arguments: dict[str, Any]) -> dict[str, Any]:
         return _text_result(
             {"url": url, "char_count": len(text), "text": text[:max_chars], "truncated": len(text) > max_chars}
         )
-    except (urllib.error.URLError, OSError) as exc:
+    except (net_guard.URLSafetyError, urllib.error.URLError, OSError) as exc:
         return _text_result(f"抓取网页失败：{exc}", is_error=True)
 
 

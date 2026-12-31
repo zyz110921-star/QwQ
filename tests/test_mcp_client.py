@@ -82,8 +82,14 @@ class StdioMcpClientTest(unittest.TestCase):
         thread.start()
         url = f"http://127.0.0.1:{httpd.server_address[1]}/lesson"
         try:
-            with StdioMcpClient(MCP_SERVERS["local_tools"]["command"]) as client:
-                result = client.call_tool("fetch_web_text", {"url": url, "max_chars": 1000})
+            # Local test server is in the blocked loopback range by default.
+            with mock.patch.dict(
+                os.environ, {"QWQ_MCP_ALLOW_PRIVATE_FETCH": "1"}, clear=False
+            ):
+                with StdioMcpClient(MCP_SERVERS["local_tools"]["command"]) as client:
+                    result = client.call_tool(
+                        "fetch_web_text", {"url": url, "max_chars": 1000}
+                    )
             self.assertFalse(result.get("isError", False))
             payload = json.loads(client.extract_text(result))
             self.assertIn("第一章 论语", payload["text"])
@@ -91,6 +97,24 @@ class StdioMcpClientTest(unittest.TestCase):
             self.assertNotIn("alert", payload["text"])
             self.assertNotIn("color: red", payload["text"])
             self.assertNotIn("<", payload["text"])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_fetch_web_text_blocks_loopback_by_default(self) -> None:
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _HtmlHandler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/lesson"
+        try:
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("QWQ_MCP_ALLOW_PRIVATE_FETCH", None)
+                with StdioMcpClient(MCP_SERVERS["local_tools"]["command"]) as client:
+                    result = client.call_tool(
+                        "fetch_web_text", {"url": url, "max_chars": 1000}
+                    )
+            self.assertTrue(result.get("isError", False))
+            self.assertIn("内网", client.extract_text(result))
         finally:
             httpd.shutdown()
             httpd.server_close()

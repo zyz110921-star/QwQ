@@ -52,7 +52,7 @@ from src.agents.workflow_ir_agent import (  # noqa: E402
     probe_api_connection,
     public_llm_settings,
 )
-from src.core import accounts, credentials, mcp_client  # noqa: E402
+from src.core import accounts, credentials, mcp_client, net_guard  # noqa: E402
 from src.core.executor import execute_workflow  # noqa: E402
 from src.core.html_export import build_export_html, export_filename  # noqa: E402
 from src.core.model_catalog import list_providers  # noqa: E402
@@ -131,7 +131,15 @@ _PUBLIC_POST_ROUTES = {
     "/api/auth/logout",
 }
 _SESSION_COOKIE = "qwq_session"
+_SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    ("Content-Security-Policy", "frame-ancestors 'none'"),
+)
 _LOGIN_MAX_FAILURES = 5
+_LOGIN_MAX_ACCOUNT_FAILURES = 20
 _LOGIN_WINDOW_SECONDS = 900
 _LOGIN_FAILURES: dict[str, list[float]] = {}
 _LOGIN_LOCK = threading.Lock()
@@ -197,11 +205,16 @@ class QwQHandler(BaseHTTPRequestHandler):
 
     # -- helpers ---------------------------------------------------------
 
+    def _send_security_headers(self) -> None:
+        for name, value in _SECURITY_HEADERS:
+            self.send_header(name, value)
+
     def _send_bytes(self, status: int, body: bytes, content_type: str) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self._send_export_cors_headers(urlparse(self.path).path)
         self._send_pending_cookies()
         self.end_headers()
@@ -332,6 +345,7 @@ class QwQHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self._send_pending_cookies()
         self.end_headers()
         self.wfile.write(body)
@@ -364,17 +378,60 @@ class QwQHandler(BaseHTTPRequestHandler):
                 return
         self._dispatch_get()
 
+    def _proxy_peer_trusted(self) -> bool:
+        """Forwarding headers are only honored from configured proxy peers.
+
+        Empty by default (trust no forwarded headers).  Set QWQ_TRUSTED_PROXIES
+        to comma separated proxy IPs/CIDRs, e.g. 127.0.0.0/8,::1 when using
+        cloudflared or a local reverse proxy.
+        """
+        try:
+            peer = ipaddress.ip_address(str(self.client_address[0]).split("%")[0])
+        except (ValueError, IndexError):
+            return False
+        raw = os.environ.get("QWQ_TRUSTED_PROXIES", "")
+        for item in raw.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            try:
+                network = ipaddress.ip_network(item, strict=False)
+            except ValueError:
+                continue
+            if peer.version == network.version and peer in network:
+                return True
+        return False
+
     def _client_ip(self) -> str:
-        for header in ("CF-Connecting-IP", "X-Forwarded-For"):
-            value = self.headers.get(header)
-            if value:
-                return value.split(",")[0].strip()
-        return self.client_address[0]
+        remote = str(self.client_address[0])
+        if not self._proxy_peer_trusted():
+            return remote
+        cf_ip = (self.headers.get("CF-Connecting-IP") or "").strip()
+        if cf_ip:
+            try:
+                return str(ipaddress.ip_address(cf_ip))
+            except ValueError:
+                pass
+        forwarded = self.headers.get("X-Forwarded-For") or ""
+        # The right-most entry was appended by the trusted proxy we received
+        # from; entries left of it are client-supplied and must not be trusted.
+        for part in reversed(forwarded.split(",")):
+            candidate = part.strip()
+            if not candidate:
+                continue
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
+        return remote
 
     def _export_cors_origin(self, route: str) -> str | None:
         if route not in ("/api/run", "/api/run/stream"):
             return None
-        if self._auth_enabled() and os.environ.get("QWQ_EXPORT_LOCAL_CORS") != "1":
+        # Local HTML exports may call these routes cross-origin only when the
+        # operator explicitly opts in (Origin: null is broadly available to
+        # sandboxed documents, even without authentication).
+        if os.environ.get("QWQ_EXPORT_LOCAL_CORS") != "1":
             return None
         try:
             bound = ipaddress.ip_address(str(self.server.server_address[0]))
@@ -426,13 +483,20 @@ class QwQHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Vary", "Origin")
         self.send_header("Content-Length", "0")
+        self._send_security_headers()
         self.end_headers()
 
     def _login_rate_key(self, username: str) -> str:
         port = self.server.server_address[1]
         return f"{port}|{self._client_ip()}|{str(username).strip().lower()}"
 
-    def _login_is_limited(self, key: str) -> tuple[bool, int]:
+    def _login_account_key(self, username: str) -> str:
+        port = self.server.server_address[1]
+        return f"{port}|account|{str(username).strip().lower()}"
+
+    def _login_is_limited(
+        self, key: str, limit: int = _LOGIN_MAX_FAILURES
+    ) -> tuple[bool, int]:
         """Return (is_limited, seconds_until_unlock)."""
         now = time.time()
         with _LOGIN_LOCK:
@@ -445,7 +509,7 @@ class QwQHandler(BaseHTTPRequestHandler):
                 _LOGIN_FAILURES[key] = failures
             else:
                 _LOGIN_FAILURES.pop(key, None)
-            if len(failures) < _LOGIN_MAX_FAILURES:
+            if len(failures) < limit:
                 return False, 0
             retry_after = int(_LOGIN_WINDOW_SECONDS - (now - failures[0])) + 1
             return True, max(retry_after, 1)
@@ -460,6 +524,14 @@ class QwQHandler(BaseHTTPRequestHandler):
             ]
             failures.append(now)
             _LOGIN_FAILURES[key] = failures
+            if len(_LOGIN_FAILURES) > 4096:
+                stale = [
+                    stale_key
+                    for stale_key, stamps in _LOGIN_FAILURES.items()
+                    if not stamps or now - max(stamps) >= _LOGIN_WINDOW_SECONDS
+                ]
+                for stale_key in stale:
+                    _LOGIN_FAILURES.pop(stale_key, None)
 
     def _clear_login_failures(self, key: str) -> None:
         with _LOGIN_LOCK:
@@ -494,9 +566,11 @@ class QwQHandler(BaseHTTPRequestHandler):
                 return
             self.current_user = user
             token = set_user_scope(user_data_dir(user["id"]), allow_env=False, user_id=user["id"])
+            guard_token = net_guard.set_public_only(user["role"] != "owner")
             try:
                 self._dispatch_get()
             finally:
+                net_guard.reset_public_only(guard_token)
                 reset_user_scope(token)
             return
         self._dispatch_get()
@@ -526,9 +600,11 @@ class QwQHandler(BaseHTTPRequestHandler):
             return
         self.current_user = user
         token = set_user_scope(user_data_dir(user["id"]), allow_env=False, user_id=user["id"])
+        guard_token = net_guard.set_public_only(user["role"] != "owner")
         try:
             self._dispatch_post()
         finally:
+            net_guard.reset_public_only(guard_token)
             reset_user_scope(token)
 
     def do_DELETE(self) -> None:  # noqa: N802
@@ -553,9 +629,11 @@ class QwQHandler(BaseHTTPRequestHandler):
             return
         self.current_user = user
         token = set_user_scope(user_data_dir(user["id"]), allow_env=False, user_id=user["id"])
+        guard_token = net_guard.set_public_only(user["role"] != "owner")
         try:
             self._dispatch_delete()
         finally:
+            net_guard.reset_public_only(guard_token)
             reset_user_scope(token)
 
     def _dispatch_get(self) -> None:  # noqa: N802
@@ -926,7 +1004,12 @@ class QwQHandler(BaseHTTPRequestHandler):
         username = data.get("username", "")
         password = data.get("password", "")
         rate_key = self._login_rate_key(username)
+        account_key = self._login_account_key(username)
         limited, retry_after = self._login_is_limited(rate_key)
+        if not limited:
+            limited, retry_after = self._login_is_limited(
+                account_key, _LOGIN_MAX_ACCOUNT_FAILURES
+            )
         if limited:
             minutes = max(1, (retry_after + 59) // 60)
             self._send_json(
@@ -941,9 +1024,11 @@ class QwQHandler(BaseHTTPRequestHandler):
         user = accounts.authenticate(username, password)
         if user is None:
             self._record_login_failure(rate_key)
+            self._record_login_failure(account_key)
             self._send_json(401, {"ok": False, "error": "用户名或密码错误"})
             return
         self._clear_login_failures(rate_key)
+        self._clear_login_failures(account_key)
         old_token = self._session_token()
         if old_token:
             accounts.delete_session(old_token)
@@ -1140,6 +1225,40 @@ class QwQHandler(BaseHTTPRequestHandler):
 
     # -- quota helpers ----------------------------------------------------
 
+    def _member_llm_base_url_error(self) -> str | None:
+        """Return a reason when a member's configured model endpoint is unsafe.
+
+        Members may only call public HTTPS model endpoints.  Owners and the
+        local single-user mode keep access to localhost/LAN model servers.
+        """
+        if not net_guard.public_only():
+            return None
+        try:
+            settings = public_llm_settings()
+        except Exception:
+            return None
+        if not settings.get("api_key_configured"):
+            return None
+        base_url = str(settings.get("base_url") or "")
+        try:
+            net_guard.validate_public_url(base_url, https_only=True)
+        except net_guard.URLSafetyError as exc:
+            return str(exc)
+        return None
+
+    def _reject_unsafe_llm_base_url(self) -> bool:
+        problem = self._member_llm_base_url_error()
+        if problem is None:
+            return False
+        self._send_json(
+            400,
+            {
+                "ok": False,
+                "error": "当前账号的模型地址不被允许（成员账号仅支持公网 HTTPS）：" + problem,
+            },
+        )
+        return True
+
     def _consume_quota(self, kind: str) -> bool:
         if not self._auth_enabled() or not self.current_user or not self.current_user.get("id"):
             return True
@@ -1216,7 +1335,22 @@ class QwQHandler(BaseHTTPRequestHandler):
                 if parsed.scheme not in ("http", "https") or not parsed.netloc:
                     errors.append("base_url must be an http(s) URL")
                 else:
-                    existing["base_url"] = normalized
+                    if net_guard.public_only():
+                        try:
+                            # Syntax-only here: full DNS resolution happens on
+                            # test and on every model call, so saving settings
+                            # never depends on outside network availability.
+                            net_guard.validate_public_url(
+                                normalized, https_only=True, resolve=False
+                            )
+                        except net_guard.URLSafetyError as exc:
+                            errors.append(
+                                "成员账号的 base_url 必须是可公开访问的 HTTPS 地址：" + str(exc)
+                            )
+                        else:
+                            existing["base_url"] = normalized
+                    else:
+                        existing["base_url"] = normalized
         if "model" in data:
             value = data.get("model")
             if not isinstance(value, str) or not value.strip():
@@ -1344,6 +1478,10 @@ class QwQHandler(BaseHTTPRequestHandler):
         except credentials.CredentialError as exc:
             self._send_json(503, {"ok": False, "error": str(exc)})
             return
+        except LLMRequestError:
+            # A member's stored base_url is unsafe; the effective URL is
+            # validated explicitly below before probing.
+            current_key = ""
         api_key = current_key
         if isinstance(data.get("api_key"), str) and data["api_key"].strip():
             api_key = data["api_key"].strip()
@@ -1356,6 +1494,18 @@ class QwQHandler(BaseHTTPRequestHandler):
         if not api_key:
             self._send_json(400, {"ok": False, "error": "请先填写 API Key"})
             return
+        if net_guard.public_only():
+            try:
+                net_guard.validate_public_url(base_url, https_only=True)
+            except net_guard.URLSafetyError as exc:
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "error": "成员账号的模型地址必须是可公开访问的 HTTPS 地址：" + str(exc),
+                    },
+                )
+                return
         try:
             timeout = float(data.get("timeout") or current.get("timeout") or 20.0)
         except (TypeError, ValueError):
@@ -1533,6 +1683,8 @@ class QwQHandler(BaseHTTPRequestHandler):
         requirement = self._validated_requirement(data)
         if requirement is None:
             return
+        if self._reject_unsafe_llm_base_url():
+            return
         if not self._consume_quota("generations"):
             return
 
@@ -1582,6 +1734,8 @@ class QwQHandler(BaseHTTPRequestHandler):
         requirement = self._validated_requirement(data)
         if requirement is None:
             return
+        if self._reject_unsafe_llm_base_url():
+            return
         if not self._consume_quota("generations"):
             return
 
@@ -1589,6 +1743,7 @@ class QwQHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
         self.end_headers()
@@ -1686,6 +1841,8 @@ class QwQHandler(BaseHTTPRequestHandler):
         run_input = self._validated_run_input(data)
         if run_input is None:
             return
+        if self._reject_unsafe_llm_base_url():
+            return
         if not self._consume_quota("runs"):
             return
         workflow, inputs = run_input
@@ -1694,6 +1851,9 @@ class QwQHandler(BaseHTTPRequestHandler):
             llm_fn = llm_callable_from_env()
         except credentials.CredentialError as exc:
             self._send_json(503, {"ok": False, "error": str(exc)})
+            return
+        except LLMRequestError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
             return
         execution_mode = "llm" if llm_fn is not None else "offline-demo"
         if llm_fn is None:
@@ -1707,6 +1867,7 @@ class QwQHandler(BaseHTTPRequestHandler):
                     inputs,
                     llm_fn=llm_fn,
                     allow_mcp=mcp_client.mcp_access_allowed(self.current_user),
+                    validate_ir=False,
                 )
             except ValueError as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
@@ -1731,6 +1892,8 @@ class QwQHandler(BaseHTTPRequestHandler):
         run_input = self._validated_run_input(data)
         if run_input is None:
             return
+        if self._reject_unsafe_llm_base_url():
+            return
         if not self._consume_quota("runs"):
             return
         workflow, inputs = run_input
@@ -1739,6 +1902,7 @@ class QwQHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
         self._send_export_cors_headers("/api/run/stream")
@@ -1750,6 +1914,9 @@ class QwQHandler(BaseHTTPRequestHandler):
             llm_stream_fn = llm_stream_callable_from_env()
             llm_events_fn = llm_stream_events_callable_from_env()
         except credentials.CredentialError as exc:
+            self._sse_write_safe("error", {"ok": False, "error": str(exc)})
+            return
+        except LLMRequestError as exc:
             self._sse_write_safe("error", {"ok": False, "error": str(exc)})
             return
         execution_mode = "llm" if llm_fn is not None else "offline-demo"
@@ -1766,6 +1933,7 @@ class QwQHandler(BaseHTTPRequestHandler):
                     llm_stream_fn=llm_stream_fn,
                     llm_events_fn=llm_events_fn,
                     allow_mcp=mcp_client.mcp_access_allowed(self.current_user),
+                    validate_ir=False,
                     on_event=lambda event: self._sse_write(
                         event["type"], {k: v for k, v in event.items() if k != "type"}
                     ),
@@ -1804,6 +1972,24 @@ def _print_cli(requirement: str, result: PipelineResult) -> int:
     return 1
 
 
+def validate_bind_security(host: str) -> str | None:
+    """Refuse to expose unauthenticated mode beyond the local loopback interface."""
+    if os.environ.get("QWQ_AUTH_DISABLED", "") != "1":
+        return None
+    value = str(host or "").strip().lower()
+    if value == "localhost":
+        return None
+    try:
+        if ipaddress.ip_address(value).is_loopback:
+            return None
+    except ValueError:
+        pass
+    return (
+        "安全拒绝：QWQ_AUTH_DISABLED=1（免登录模式）只能绑定 127.0.0.1、::1 或 localhost；"
+        f"当前绑定地址为 {host!r}。如需局域网访问，请移除 QWQ_AUTH_DISABLED=1，保留多用户登录与邀请制。"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Minimal QwQ Workflow IR app")
     parser.add_argument("--host", default="127.0.0.1")
@@ -1824,6 +2010,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"LLM request failed: {exc}", file=sys.stderr)
             return 2
         return _print_cli(args.cli, result)
+
+    bind_error = validate_bind_security(args.host)
+    if bind_error:
+        print(bind_error, file=sys.stderr)
+        return 2
 
     server = QwQHTTPServer((args.host, args.port), QwQHandler)
     if os.environ.get("QWQ_AUTH_DISABLED", "") == "1":

@@ -672,7 +672,16 @@
       } catch (err) {
         preview = String(result.outputs);
       }
-      addLine("输出", truncate(preview, 200));
+      addLine("输出字段", Object.keys(result.outputs).join("、"));
+      const raw = document.createElement("details");
+      raw.className = "node-run-raw";
+      const summary = document.createElement("summary");
+      summary.textContent = "查看该节点原始输出";
+      const pre = document.createElement("pre");
+      pre.textContent = preview;
+      raw.appendChild(summary);
+      raw.appendChild(pre);
+      nodeRunInfo.appendChild(raw);
     }
   }
 
@@ -1174,13 +1183,15 @@
       runInputs.appendChild(p);
       return;
     }
-    const requiredDef = runInputDefs.find((item) => item && item.required) || runInputDefs[0];
+    const requiredDef = runInputDefs.find(
+      (item) => item && item.required && /^(requirement|user_requirement|query|task|prompt)$/i.test(item.name)
+    );
     const prefillValue = String(prefillText || "").trim();
     runInputDefs.forEach((def, index) => {
       const field = document.createElement("div");
       field.className = "field";
       const label = document.createElement("label");
-      label.appendChild(document.createTextNode(def.name));
+      label.appendChild(document.createTextNode(def.description ? `${def.description}（${def.name}）` : def.name));
       if (def.required) {
         const req = document.createElement("span");
         req.className = "req";
@@ -1242,6 +1253,204 @@
       }
     });
     return values;
+  }
+
+  function renderLessonDocument(outputs) {
+    let body = typeof outputs.lesson_plan === "string" && outputs.lesson_plan.trim() ? outputs.lesson_plan : "";
+    let title = typeof outputs.lesson_plan_title === "string" ? outputs.lesson_plan_title : "";
+    const candidates = Object.values(outputs || {});
+    for (const value of candidates) {
+      if (typeof value !== "string" || !value.trim().startsWith("{")) continue;
+      try {
+        const parsed = JSON.parse(value);
+        if (parsed && typeof parsed.lesson_plan === "string" && parsed.lesson_plan.trim()) {
+          if (!body || body === "null") body = parsed.lesson_plan;
+          if (!title || title.startsWith("{")) title = parsed.lesson_plan_title || title;
+        }
+      } catch (err) { /* plain text */ }
+    }
+    if (!body.trim() || body.trim() === "null") return false;
+    if (!title.trim() || title.startsWith("{") || title.length > 100) {
+      const heading = /^#{1,6}\s+([^\n]+)/m.exec(body);
+      title = heading ? heading[1].trim() : "语文教案";
+    }
+    const cleanTitle = title.replace(/^#+\s*/, "").replace(/^\*+|\*+$/g, "").trim() || "语文教案";
+
+    const toPlainText = (markdown) => markdown
+      .replace(/```(?:markdown|md)?\n?/gi, "")
+      .replace(/```/g, "")
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/^\s*[-*]\s+/gm, "• ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
+    const appendInline = (parent, text) => {
+      const parts = String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+      parts.forEach((part) => {
+        if (!part) return;
+        if (part.startsWith("**") && part.endsWith("**")) {
+          const strong = document.createElement("strong");
+          strong.textContent = part.slice(2, -2);
+          parent.appendChild(strong);
+        } else if (part.startsWith("`") && part.endsWith("`")) {
+          const code = document.createElement("code");
+          code.textContent = part.slice(1, -1);
+          parent.appendChild(code);
+        } else {
+          parent.appendChild(document.createTextNode(part));
+        }
+      });
+    };
+
+    const renderMarkdown = (container, markdown) => {
+      container.innerHTML = "";
+      let list = null;
+      let listKind = "";
+      const closeList = () => { list = null; listKind = ""; };
+      const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+      for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+        const line = lines[lineIndex].trimEnd();
+        const trimmed = line.trim();
+        if (trimmed.startsWith("|") && lineIndex + 1 < lines.length && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[lineIndex + 1])) {
+          closeList();
+          const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+          const table = document.createElement("table");
+          table.className = "lesson-table";
+          const thead = document.createElement("thead");
+          const headRow = document.createElement("tr");
+          cells(trimmed).forEach((cell) => { const th = document.createElement("th"); appendInline(th, cell); headRow.appendChild(th); });
+          thead.appendChild(headRow);
+          table.appendChild(thead);
+          const tbody = document.createElement("tbody");
+          lineIndex += 2;
+          while (lineIndex < lines.length && lines[lineIndex].trim().startsWith("|")) {
+            const row = document.createElement("tr");
+            cells(lines[lineIndex]).forEach((cell) => { const td = document.createElement("td"); appendInline(td, cell); row.appendChild(td); });
+            tbody.appendChild(row);
+            lineIndex += 1;
+          }
+          lineIndex -= 1;
+          table.appendChild(tbody);
+          container.appendChild(table);
+          continue;
+        }
+        if (!trimmed) { closeList(); continue; }
+        const heading = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+        if (heading) {
+          closeList();
+          const level = Math.min(4, Math.max(3, heading[1].length + 1));
+          const el = document.createElement("h" + level);
+          el.className = "lesson-h lesson-h" + level;
+          appendInline(el, heading[2]);
+          container.appendChild(el);
+          continue;
+        }
+        const bullet = /^[-*+]\s+(.+)$/.exec(trimmed);
+        const numbered = /^\d+[.)]\s+(.+)$/.exec(trimmed);
+        if (bullet || numbered) {
+          const kind = bullet ? "ul" : "ol";
+          if (!list || listKind !== kind) {
+            list = document.createElement(kind);
+            list.className = "lesson-list";
+            container.appendChild(list);
+            listKind = kind;
+          }
+          const li = document.createElement("li");
+          appendInline(li, (bullet || numbered)[1]);
+          list.appendChild(li);
+          continue;
+        }
+        closeList();
+        const p = document.createElement("p");
+        p.className = "lesson-paragraph";
+        appendInline(p, trimmed);
+        container.appendChild(p);
+      }
+    };
+
+    const copyValue = (text, button, resetLabel) => {
+      const done = () => { button.textContent = "已复制 ✓"; setTimeout(() => { button.textContent = resetLabel; }, 2200); };
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+      ta.remove();
+      if (ok) done();
+      else if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, () => {});
+    };
+    const download = (filename, content, type) => {
+      const blob = new Blob([content], { type });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    const card = document.createElement("div");
+    card.className = "output-item lesson-deliverable";
+    const head = document.createElement("div");
+    head.className = "output-item-head lesson-deliverable-head";
+    const label = document.createElement("div");
+    label.className = "lesson-label";
+    label.textContent = "教案成品（可直接使用）";
+    head.appendChild(label);
+    const actions = document.createElement("div");
+    actions.className = "output-actions lesson-actions";
+    const plain = toPlainText(body);
+    const addButton = (text, primary, handler) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = primary ? "btn btn-primary btn-small" : "btn btn-ghost btn-small";
+      btn.textContent = text;
+      btn.addEventListener("click", handler);
+      actions.appendChild(btn);
+    };
+    addButton("复制到 Word", true, (e) => copyValue(plain, e.currentTarget, "复制到 Word"));
+    addButton("下载 Word", false, () => {
+      const bodyHtml = docBody.innerHTML;
+      const wordHtml = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta charset="utf-8"><title>' + cleanTitle.replace(/[<>]/g, "") + '</title><style>body{font-family:SimSun,宋体,serif;line-height:1.75;font-size:12pt}h2,h3,h4{font-family:Microsoft YaHei,黑体,sans-serif}</style></head><body>' + bodyHtml + '</body></html>';
+      download(cleanTitle + ".doc", wordHtml, "application/msword;charset=utf-8");
+    });
+    addButton("下载 Markdown", false, () => download(cleanTitle + ".md", body, "text/markdown;charset=utf-8"));
+    addButton("打印教案", false, () => {
+      const win = window.open("", "_blank");
+      if (!win) return;
+      win.document.write('<html><head><meta charset="utf-8"><title>' + cleanTitle.replace(/[<>]/g, "") + '</title><style>body{font-family:"Songti SC",SimSun,serif;line-height:1.8;max-width:820px;margin:32px auto;padding:0 24px}li{margin:4px 0}pre{white-space:pre-wrap}</style></head><body>' + docBody.innerHTML + '</body></html>');
+      win.document.close();
+      win.focus();
+      setTimeout(() => win.print(), 300);
+    });
+    head.appendChild(actions);
+    card.appendChild(head);
+    const meta = document.createElement("div");
+    meta.className = "lesson-meta";
+    meta.textContent = `共 ${plain.length} 字 · 完整正文已展示 · 原始字段与 JSON 在下方折叠保留`;
+    card.appendChild(meta);
+    const docBody = document.createElement("div");
+    docBody.className = "lesson-document";
+    renderMarkdown(docBody, body);
+    card.appendChild(docBody);
+    const raw = document.createElement("details");
+    raw.className = "output-raw lesson-raw";
+    const summary = document.createElement("summary");
+    summary.textContent = "查看原始输出字段（调试用）";
+    raw.appendChild(summary);
+    Object.entries(outputs).forEach(([key, value]) => {
+      const item = document.createElement("div");
+      item.className = "lesson-raw-field";
+      const name = document.createElement("strong");
+      name.textContent = key;
+      const pre = document.createElement("pre");
+      pre.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+      item.appendChild(name); item.appendChild(pre); raw.appendChild(item);
+    });
+    card.appendChild(raw);
+    runOutputs.appendChild(card);
+    return true;
   }
 
   function renderRun(data) {
@@ -1331,7 +1540,7 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       };
 
-      outputKeys.forEach((key) => {
+      if (!renderLessonDocument(outputs)) outputKeys.forEach((key) => {
         const item = document.createElement("div");
         item.className = "output-item";
         const value = outputs[key];
@@ -1432,11 +1641,13 @@
       name.textContent = node.name || nodeId;
       const type = document.createElement("span");
       type.className = "node-type";
-      type.textContent = node.type || "?";
+      const typeLabels = { llm: "模型生成", tool: "工具", condition: "条件分支", transform: "整理", validation: "校验" };
+      type.textContent = typeLabels[node.type] || node.type || "?";
       const status = result && result.status ? result.status : "skipped";
+      const statusLabels = { succeeded: "成功", failed: "失败", skipped: "跳过", running: "运行中", pending: "等待" };
       const badge = document.createElement("span");
       badge.className = "status " + status;
-      badge.textContent = status;
+      badge.textContent = statusLabels[status] || status;
       row.appendChild(name);
       row.appendChild(type);
       row.appendChild(badge);
@@ -1447,20 +1658,24 @@
       if (result && result.branch_taken) details.push(`分支：${result.branch_taken}`);
       if (result && result.error && result.error.message) details.push(`错误：${result.error.message}`);
       if (result && result.skip_reason) details.push(`跳过：${result.skip_reason}`);
-      if (result && result.outputs && Object.keys(result.outputs).length) {
-        let preview = "";
-        try {
-          preview = JSON.stringify(result.outputs);
-        } catch (err) {
-          preview = String(result.outputs);
-        }
-        details.push("输出：" + truncate(preview, 140));
-      }
+      const hasOutputs = result && result.outputs && Object.keys(result.outputs).length;
+      if (hasOutputs) details.push("已产出 " + Object.keys(result.outputs).length + " 个字段");
       if (details.length) {
         const detail = document.createElement("div");
         detail.className = "detail";
         detail.textContent = details.join(" · ");
         li.appendChild(detail);
+      }
+      if (hasOutputs) {
+        const rawDetails = document.createElement("details");
+        rawDetails.className = "timeline-raw-details";
+        const rawSummary = document.createElement("summary");
+        rawSummary.textContent = "查看该节点输出内容";
+        const pre = document.createElement("pre");
+        pre.textContent = JSON.stringify(result.outputs, null, 2);
+        rawDetails.appendChild(rawSummary);
+        rawDetails.appendChild(pre);
+        li.appendChild(rawDetails);
       }
       runTimeline.appendChild(li);
     };
@@ -1514,22 +1729,31 @@
     name.textContent = node.name || nodeId;
     const type = document.createElement("span");
     type.className = "node-type";
-    type.textContent = node.type || "?";
+    const typeLabels = { llm: "模型生成", tool: "工具", condition: "条件分支", transform: "整理", validation: "校验" };
+    type.textContent = typeLabels[node.type] || node.type || "?";
     const badge = document.createElement("span");
     badge.className = "status running";
-    badge.textContent = "running";
+    badge.textContent = "运行中";
     row.appendChild(name);
     row.appendChild(type);
     row.appendChild(badge);
     li.appendChild(row);
     const think = document.createElement("div");
-    think.className = "thinking hidden";
-    li.appendChild(think);
+    think.className = "thinking";
+    const tokenPre = document.createElement("pre");
+    const rawDetails = document.createElement("details");
+    rawDetails.className = "timeline-raw-details";
+    const rawSummary = document.createElement("summary");
+    rawSummary.textContent = "查看思考过程与流式原文（可选）";
+    rawDetails.appendChild(rawSummary);
+    rawDetails.appendChild(think);
+    rawDetails.appendChild(tokenPre);
+    li.appendChild(rawDetails);
     const detail = document.createElement("div");
     detail.className = "detail";
     li.appendChild(detail);
     runTimeline.appendChild(li);
-    liveItems[nodeId] = { li: li, badge: badge, detail: detail, think: think, thinking: "", tokens: "" };
+    liveItems[nodeId] = { li: li, badge: badge, detail: detail, think: think, tokenPre: tokenPre, thinking: "", tokens: "" };
     return liveItems[nodeId];
   }
 
@@ -1589,23 +1813,22 @@
         refreshLiveGraph();
         const item = ensureLiveItem(data.node_id);
         item.badge.className = "status running";
-        item.badge.textContent = "running";
+        item.badge.textContent = "运行中";
         item.detail.textContent = "执行中…";
       } else if (event === "attempt_started") {
         const item = ensureLiveItem(data.node_id);
         item.tokens = "";
-        item.detail.textContent = `第 ${data.attempt} 次尝试…`;
+        item.detail.textContent = data.attempt > 1 ? `上次格式不合格，正在第 ${data.attempt} 次修正…` : "正在生成…";
       } else if (event === "node_thinking") {
         const item = ensureLiveItem(data.node_id);
         item.thinking += data.content || "";
-        if (item.thinking.length > 2000) item.thinking = item.thinking.slice(-2000);
-        item.think.textContent = "思考：" + item.thinking;
-        item.think.classList.remove("hidden");
+        item.think.textContent = item.thinking;
+        item.detail.textContent = `思考中… 已接收 ${item.thinking.length} 字（原文可点开查看）`;
       } else if (event === "node_token") {
         const item = ensureLiveItem(data.node_id);
         item.tokens += data.content || "";
-        if (item.tokens.length > 4000) item.tokens = item.tokens.slice(-4000);
-        item.detail.textContent = item.tokens;
+        item.tokenPre.textContent = item.tokens;
+        item.detail.textContent = `正在生成结构化内容… 已接收 ${item.tokens.length} 字`;
       } else if (event === "attempt_finished") {
         if (data.status === "failed") {
           const entry = lastNodeResults[data.node_id] || {};
@@ -1664,6 +1887,16 @@
 
   async function runWorkflow() {
     if (!currentWorkflow) return;
+    const missingInputs = runInputDefs.filter((def, index) => {
+      if (!def.required) return false;
+      const el = document.getElementById("run-input-" + index);
+      return !el || !String(el.value || "").trim();
+    });
+    if (missingInputs.length) {
+      const labels = missingInputs.map((def) => def.description || def.name).join("、");
+      showRunBanner("请先填写必填输入：" + labels + "。未启动模型调用。");
+      return;
+    }
     const inputs = collectRunInputs();
     runBtn.disabled = true;
     hideRunBanner();

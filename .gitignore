@@ -2,11 +2,13 @@
 __pycache__/
 *.py[cod]
 
-# Build and packaging artifacts
+# Build, package and offline wheel artifacts
 build/
 dist/
 *.egg-info/
 .eggs/
+wheels/
+offline-wheels/
 
 # Virtual environments
 .venv/
@@ -40,11 +42,13 @@ htmlcov/
 .env.*
 !.env.example
 
-# Local QA run artifacts (screenshots, logs, generated reports)
+# Local QA and audit run artifacts
 qa/runs/
 
-# Local runtime databases and key material
+# Local runtime databases, keys and settings
 data/
+.local-data/
+settings.json
 *.db
 *.db-*
 *.sqlite
@@ -53,3 +57,4 @@ data/
 *.sqlite3-*
 *.pem
 *.key
+app_master_key

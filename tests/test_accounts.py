@@ -627,6 +627,182 @@ class AuthServerTest(unittest.TestCase):
         )
         self.assertEqual(status, 403)
 
+    def test_forwarded_ip_headers_are_ignored_from_untrusted_peer(self) -> None:
+        self.setup_owner()
+        with mock.patch.dict(os.environ, {"QWQ_TRUSTED_PROXIES": ""}, clear=False):
+            for index in range(5):
+                status, data, _ = self.json_request(
+                    "POST",
+                    "/api/auth/login",
+                    {"username": "nobody", "password": "wrong-password"},
+                    headers={"X-Forwarded-For": f"203.0.113.{index + 1}"},
+                )
+                self.assertEqual(status, 401, msg=(index, data))
+            status, data, _ = self.json_request(
+                "POST",
+                "/api/auth/login",
+                {"username": "nobody", "password": "wrong-password"},
+                headers={
+                    "X-Forwarded-For": "203.0.113.250",
+                    "CF-Connecting-IP": "203.0.113.251",
+                },
+            )
+            self.assertEqual(status, 429, msg=data)
+            status, data, _ = self.json_request(
+                "POST",
+                "/api/auth/login",
+                {"username": "owner", "password": "password123"},
+                headers={"X-Forwarded-For": "203.0.113.252"},
+            )
+            self.assertEqual(status, 200, msg=data)
+
+    def test_trusted_proxy_forwarded_ip_separates_clients(self) -> None:
+        self.setup_owner()
+        with mock.patch.dict(
+            os.environ, {"QWQ_TRUSTED_PROXIES": "127.0.0.0/8"}, clear=False
+        ):
+            for _ in range(5):
+                status, _, _ = self.json_request(
+                    "POST",
+                    "/api/auth/login",
+                    {"username": "nobody", "password": "wrong-password"},
+                    headers={"X-Forwarded-For": "203.0.113.10"},
+                )
+                self.assertEqual(status, 401)
+            status, data, _ = self.json_request(
+                "POST",
+                "/api/auth/login",
+                {"username": "nobody", "password": "wrong-password"},
+                headers={"X-Forwarded-For": "203.0.113.10"},
+            )
+            self.assertEqual(status, 429, msg=data)
+            status, data, _ = self.json_request(
+                "POST",
+                "/api/auth/login",
+                {"username": "nobody", "password": "wrong-password"},
+                headers={"X-Forwarded-For": "203.0.113.11"},
+            )
+            self.assertEqual(status, 401, msg=data)
+
+    def test_account_level_lockout_across_forwarded_ips(self) -> None:
+        self.setup_owner()
+        with mock.patch.dict(
+            os.environ, {"QWQ_TRUSTED_PROXIES": "127.0.0.0/8"}, clear=False
+        ):
+            for index in range(20):
+                status, _, _ = self.json_request(
+                    "POST",
+                    "/api/auth/login",
+                    {"username": "victim", "password": "wrong-password"},
+                    headers={"X-Forwarded-For": f"198.51.100.{index % 4 + 1}"},
+                )
+                self.assertEqual(status, 401, msg=index)
+            status, data, _ = self.json_request(
+                "POST",
+                "/api/auth/login",
+                {"username": "victim", "password": "wrong-password"},
+                headers={"X-Forwarded-For": "198.51.100.99"},
+            )
+            self.assertEqual(status, 429, msg=data)
+
+    def test_member_model_base_url_must_be_public_https(self) -> None:
+        self.setup_owner()
+        invite = self.create_invite(max_uses=1)
+        member_opener, _, _ = self.register_member(invite["code"], "ssrf_member")
+        cases = [
+            "http://127.0.0.1:11434/v1",
+            "https://127.0.0.1:11434/v1",
+            "https://10.0.0.5/v1",
+            "https://169.254.169.254/latest",
+            "https://localhost/v1",
+            "http://example.com/v1",
+        ]
+        for base_url in cases:
+            status, data, _ = self.json_request(
+                "POST",
+                "/api/settings",
+                {"api_key": "sk-test", "base_url": base_url, "model": "m"},
+                opener=member_opener,
+            )
+            self.assertEqual(status, 400, msg=(base_url, data))
+
+        status, data, _ = self.json_request(
+            "POST",
+            "/api/settings",
+            {"api_key": "sk-test", "base_url": "https://api.example.com/v1", "model": "m"},
+            opener=member_opener,
+        )
+        self.assertEqual(status, 200, msg=data)
+
+        status, data, _ = self.json_request(
+            "POST",
+            "/api/settings/test",
+            {"api_key": "sk-test", "base_url": "http://127.0.0.1:9/v1", "model": "m"},
+            opener=member_opener,
+        )
+        self.assertEqual(status, 400, msg=data)
+
+        # Owner keeps access to local/LAN model servers (e.g. Ollama).
+        status, data, _ = self.json_request(
+            "POST",
+            "/api/settings",
+            {"base_url": "http://127.0.0.1:11434/v1"},
+        )
+        self.assertEqual(status, 200, msg=data)
+
+    def test_member_private_model_endpoint_blocked_before_quota(self) -> None:
+        self.setup_owner()
+        invite = self.create_invite(max_uses=1)
+        member_opener, _, member = self.register_member(invite["code"], "ssrf_runtime")
+        status, data, _ = self.json_request(
+            "POST",
+            "/api/settings",
+            {"api_key": "sk-test", "base_url": "https://api.example.com/v1", "model": "m"},
+            opener=member_opener,
+        )
+        self.assertEqual(status, 200, msg=data)
+        settings_path = (
+            Path(self._tmp.name) / "users" / str(member["id"]) / "settings.json"
+        )
+        saved = json.loads(settings_path.read_text(encoding="utf-8"))
+        saved["base_url"] = "http://127.0.0.1:9/v1"
+        settings_path.write_text(json.dumps(saved), encoding="utf-8")
+
+        status, data, _ = self.json_request(
+            "POST",
+            "/api/generate",
+            {"requirement": "分析用户反馈"},
+            opener=member_opener,
+        )
+        self.assertEqual(status, 400, msg=data)
+        self.assertIn("模型地址", data["error"])
+        status, data, _ = self.json_request(
+            "POST",
+            "/api/settings/test",
+            {"api_key": "sk-test"},
+            opener=member_opener,
+        )
+        self.assertEqual(status, 400, msg=data)
+        self.assertNotIn("Traceback", json.dumps(data))
+        status, data, _ = self.json_request(
+            "GET", "/api/auth/status", opener=member_opener
+        )
+        self.assertEqual(data["user"]["usage_today"]["generations"], 0)
+
+    def test_security_headers_on_pages_and_api(self) -> None:
+        self.setup_owner()
+        status, headers, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        lowered = {key.lower(): value for key, value in headers.items()}
+        self.assertEqual(lowered.get("x-content-type-options"), "nosniff")
+        self.assertEqual(lowered.get("x-frame-options"), "DENY")
+        self.assertEqual(lowered.get("referrer-policy"), "no-referrer")
+        self.assertIn("frame-ancestors 'none'", lowered.get("content-security-policy", ""))
+        status, data, headers = self.json_request("GET", "/api/auth/status")
+        self.assertEqual(status, 200)
+        lowered = {key.lower(): value for key, value in headers.items()}
+        self.assertEqual(lowered.get("x-content-type-options"), "nosniff")
+
     def test_invite_base_url_and_loopback_warning(self) -> None:
         self.setup_owner()
         status, data, _ = self.json_request(

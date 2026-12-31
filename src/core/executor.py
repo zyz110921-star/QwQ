@@ -34,11 +34,9 @@ The returned dict conforms to
 from __future__ import annotations
 
 import ast
-import ipaddress
 import json
 import operator
 import re
-import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -47,11 +45,8 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from src.agents.workflow_ir_agent import (
-    LLMRequestError,
-    WorkflowParseError,
-    extract_json_object,
-)
+from src.agents.workflow_ir_agent import LLMRequestError
+from src.core import net_guard
 from src.core import mcp_client
 from src.validators.workflow_validator import validate_workflow
 
@@ -82,6 +77,15 @@ def _now_iso() -> str:
 
 
 def _json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key if isinstance(key, str) else str(key): _json_safe(item)
+            for key, item in value.items()
+        }
     try:
         return json.loads(json.dumps(value, ensure_ascii=False, default=str))
     except (TypeError, ValueError):
@@ -377,11 +381,12 @@ def render_template(template: str, variables: dict[str, Any]) -> str:
 
 
 def _shape_outputs(node: dict[str, Any], raw: Any) -> dict[str, Any]:
-    declared = [
-        item.get("name")
+    specs = [
+        item
         for item in (node.get("output_schema") or [])
         if isinstance(item, dict) and item.get("name")
     ]
+    declared = [item.get("name") for item in specs]
     data = raw if isinstance(raw, dict) else {"text": raw}
     if not declared:
         return dict(data)
@@ -392,6 +397,12 @@ def _shape_outputs(node: dict[str, Any], raw: Any) -> dict[str, Any]:
             outputs[name] = data[name]
         elif text_value is not None and index == 0:
             outputs[name] = text_value
+            if specs[index].get("type") in ("number", "integer"):
+                for numeric_key in ("value", "result"):
+                    candidate = data.get(numeric_key)
+                    if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                        outputs[name] = candidate
+                        break
         else:
             outputs[name] = None
     return outputs
@@ -520,7 +531,8 @@ def _build_llm_messages(node: dict[str, Any], scope: dict[str, Any], config: dic
         )
         parts.append(
             f"请只输出一个 JSON 对象，字段为：{spec}。"
-            "不要输出 Markdown 代码块或额外说明文字。"
+            "不要输出 Markdown 代码块或额外说明文字。每个字段值直接写对应内容，"
+            "字符串字段中不要再包一层 JSON 对象或 JSON 字符串，所有字段都必须完整且非空。"
         )
     else:
         parts.append("请直接输出该节点的结果文本，保持简洁清晰。")
@@ -528,6 +540,157 @@ def _build_llm_messages(node: dict[str, Any], scope: dict[str, Any], config: dic
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": "\n\n".join(parts)},
     ]
+
+
+def _has_output_value(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip()) and value.strip().lower() not in ("null", "none")
+    return True
+
+
+def _decode_json_value(text: str) -> Any:
+    stripped = text.strip()
+    if not stripped:
+        return None
+    try:
+        return json.loads(stripped)
+    except (TypeError, ValueError):
+        pass
+    decoder = json.JSONDecoder()
+    for index, ch in enumerate(stripped):
+        if ch not in "{[":
+            continue
+        try:
+            value, _ = decoder.raw_decode(stripped[index:])
+        except ValueError:
+            continue
+        if isinstance(value, (dict, list)):
+            return value
+    return None
+
+
+def _collect_llm_dicts(content: str) -> list[dict[str, Any]]:
+    queue: list[Any] = []
+    candidates = [content]
+    candidates.extend(
+        match.group(1).strip()
+        for match in re.finditer(r"```(?:json|JSON)?\s*([\s\S]*?)```", content)
+    )
+    for candidate in candidates:
+        decoded = _decode_json_value(candidate)
+        if decoded is not None:
+            queue.append(decoded)
+    found: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    while queue and len(found) < 200:
+        item = queue.pop(0)
+        if isinstance(item, str):
+            stripped = item.strip()
+            if stripped.startswith(("{", "[")):
+                decoded = _decode_json_value(stripped)
+                if decoded is not None and decoded is not item:
+                    queue.append(decoded)
+            continue
+        if isinstance(item, list):
+            queue.extend(item)
+            continue
+        if not isinstance(item, dict):
+            continue
+        marker = json.dumps(item, ensure_ascii=False, sort_keys=True, default=str)[:5000]
+        if marker not in seen_keys:
+            seen_keys.add(marker)
+            found.append(item)
+        queue.extend(value for value in item.values() if isinstance(value, (dict, list)))
+        queue.extend(
+            value
+            for value in item.values()
+            if isinstance(value, str) and value.strip().startswith(("{", "["))
+        )
+    return found
+
+
+def _parse_llm_structured_output(content: str, schema: list[Any]) -> dict[str, Any]:
+    specs = [item for item in schema if isinstance(item, dict) and item.get("name")]
+    names = [item["name"] for item in specs]
+    dicts = _collect_llm_dicts(content)
+    best = max(
+        dicts,
+        key=lambda item: sum(1 for name in names if _has_output_value(item.get(name))) * 100 - len(item),
+        default={},
+    )
+    merged = dict(best)
+    ordered_dicts = sorted(
+        dicts,
+        key=lambda item: sum(1 for name in names if _has_output_value(item.get(name))),
+        reverse=True,
+    )
+    for name in names:
+        if not _has_output_value(merged.get(name)):
+            for candidate in ordered_dicts:
+                if _has_output_value(candidate.get(name)):
+                    merged[name] = candidate[name]
+                    break
+
+    for spec in specs:
+        name = spec["name"]
+        value = merged.get(name)
+        kind = spec.get("type")
+        if isinstance(value, str) and kind in ("array", "object"):
+            decoded = _decode_json_value(value)
+            if isinstance(decoded, list if kind == "array" else dict):
+                merged[name] = decoded
+
+    if "lesson_plan" in names:
+        body = merged.get("lesson_plan")
+        if not _has_output_value(body) or isinstance(body, (dict, list)):
+            if isinstance(body, (dict, list)):
+                merged["lesson_plan"] = json.dumps(body, ensure_ascii=False)
+            elif content.strip() and not content.lstrip().startswith(("{", "[")):
+                merged["lesson_plan"] = content.strip()
+            else:
+                nested_body = next(
+                    (
+                        item.get("lesson_plan")
+                        for item in ordered_dicts
+                        if isinstance(item.get("lesson_plan"), str) and item.get("lesson_plan").strip()
+                    ),
+                    None,
+                )
+                if nested_body:
+                    merged["lesson_plan"] = nested_body
+        body_text = merged.get("lesson_plan") if isinstance(merged.get("lesson_plan"), str) else ""
+        title_keys = [name for name in names if "title" in name]
+        for title_key in title_keys:
+            title_value = merged.get(title_key)
+            if (
+                not _has_output_value(title_value)
+                or (isinstance(title_value, str) and title_value.lstrip().startswith("{"))
+            ):
+                heading = re.search(r"(?m)^#{1,6}\s+([^\n#][^\n]*)$", body_text)
+                if heading:
+                    merged[title_key] = heading.group(1).strip()
+                elif isinstance(title_value, str):
+                    try:
+                        inner = json.loads(title_value)
+                        if isinstance(inner, dict) and isinstance(inner.get(title_key), str):
+                            merged[title_key] = inner[title_key]
+                    except ValueError:
+                        pass
+
+    if len(names) == 1 and not best and content.strip():
+        merged[names[0]] = content.strip()
+    missing = [name for name in names if not _has_output_value(merged.get(name))]
+    if missing:
+        raise NodeExecutionError(
+            "模型输出未满足节点 output_schema：缺少或为空字段 "
+            + "、".join(repr(name) for name in missing)
+            + "。系统不会把缺失字段填成 null 后冒充成功。",
+            code="LLM_OUTPUT_SCHEMA_MISMATCH",
+            retryable=True,
+        )
+    return merged
 
 
 def _run_llm_node(
@@ -539,8 +702,21 @@ def _run_llm_node(
     llm_events_fn: LLMEventsFn | None = None,
     on_token: Callable[[str], None] | None = None,
     on_thinking: Callable[[str], None] | None = None,
+    retry_hint: str | None = None,
 ) -> dict[str, Any]:
     messages = _build_llm_messages(node, scope, config)
+    if retry_hint and node.get("output_schema"):
+        names = ", ".join(str(item.get("name")) for item in node["output_schema"] if isinstance(item, dict))
+        messages = messages + [
+            {
+                "role": "user",
+                "content": (
+                    f"上一次输出不合格：{retry_hint}\n"
+                    f"请重新输出完整 JSON 对象，必须且只需包含这些非空字段：{names}。"
+                    "字段值直接写内容，严禁把 JSON 对象或 JSON 字符串再包进字符串字段。"
+                ),
+            }
+        ]
     try:
         if llm_events_fn is not None:
             pieces: list[str] = []
@@ -580,12 +756,8 @@ def _run_llm_node(
         raise NodeExecutionError(str(exc), code="LLM_REQUEST_FAILED", retryable=True) from exc
     except Exception as exc:
         raise NodeExecutionError(f"LLM call failed: {exc}", code="LLM_REQUEST_FAILED", retryable=True) from exc
-    raw: Any
     if node.get("output_schema"):
-        try:
-            raw = extract_json_object(content)
-        except WorkflowParseError:
-            raw = {"text": content}
+        raw = _parse_llm_structured_output(content, node["output_schema"])
     else:
         raw = {"text": content}
     return _shape_outputs(node, raw)
@@ -609,43 +781,23 @@ def _json_pick(scope: dict[str, Any], path: str) -> Any:
 
 def _validate_public_url(url: str) -> None:
     """Reject http_get URLs that resolve to local/private network addresses."""
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    try:
+        net_guard.validate_public_url(url)
+    except net_guard.InvalidURLScheme as exc:
         raise NodeExecutionError(
             "http_get only supports http/https URLs", code="INVALID_NODE_CONFIG"
-        )
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    try:
-        infos = socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
+        ) from exc
+    except net_guard.UnresolvableURLHost as exc:
         raise NodeExecutionError(
             f"http_get could not resolve host: {exc}",
             code="TOOL_REQUEST_FAILED",
             retryable=True,
         ) from exc
-    for info in infos:
-        address = ipaddress.ip_address(info[4][0])
-        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-            address = address.ipv4_mapped
-        if (
-            not address.is_global
-            or address.is_private
-            or address.is_loopback
-            or address.is_link_local
-            or address.is_multicast
-            or address.is_reserved
-            or address.is_unspecified
-        ):
-            raise NodeExecutionError(
-                "http_get is not allowed to access local or private network addresses",
-                code="SSRF_BLOCKED",
-            )
-
-
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _validate_public_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    except net_guard.BlockedURLAddress as exc:
+        raise NodeExecutionError(
+            "http_get is not allowed to access local or private network addresses",
+            code="SSRF_BLOCKED",
+        ) from exc
 
 
 def _render_mcp_arguments(value: Any, scope: dict[str, Any]) -> Any:
@@ -692,10 +844,9 @@ def _run_tool_node(
         url = render_template(url, scope)
         if not url.startswith(("http://", "https://")):
             raise NodeExecutionError("http_get only supports http/https URLs", code="INVALID_NODE_CONFIG")
-        # ponytail: DNS is re-resolved by urllib; pinning the checked address
-        # would be needed for full DNS-rebinding resistance.
         _validate_public_url(url)
-        opener = urllib.request.build_opener(_SafeRedirectHandler())
+        # Pins the resolved address at connect time unless a proxy is in use.
+        opener = net_guard.public_opener_for(url)
         try:
             with opener.open(url, timeout=15) as response:
                 body = response.read(200_000)
@@ -897,6 +1048,7 @@ def execute_workflow(
     llm_events_fn: LLMEventsFn | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     allow_mcp: bool = True,
+    validate_ir: bool = True,
 ) -> dict[str, Any]:
     """Execute a validated Workflow IR and return an Execution Context.
 
@@ -917,10 +1069,11 @@ def execute_workflow(
     if not isinstance(inputs, dict):
         raise ValueError("inputs must be an object")
 
-    validation = validate_workflow(workflow)
-    if not validation.is_valid:
-        details = "; ".join(f"{issue.path}: {issue.code}" for issue in validation.errors[:5])
-        raise ValueError(f"workflow is invalid: {details}")
+    if validate_ir:
+        validation = validate_workflow(workflow)
+        if not validation.is_valid:
+            details = "; ".join(f"{issue.path}: {issue.code}" for issue in validation.errors[:5])
+            raise ValueError(f"workflow is invalid: {details}")
 
     nodes = workflow["nodes"]
     connections = workflow["connections"]
@@ -993,8 +1146,8 @@ def execute_workflow(
                 emit("node_skipped", node_id=node_id, reason="no active upstream branch")
                 continue
 
-        scope = _json_safe(pool)
-        node_inputs = scope if isinstance(scope, dict) else {}
+        scope = dict(pool)
+        node_inputs = scope
         execution_order.append(node_id)
         emit("node_started", node_id=node_id, node_type=node_type)
 
@@ -1038,6 +1191,7 @@ def execute_workflow(
                         on_thinking=lambda piece: emit(
                             "node_thinking", node_id=node_id, attempt=attempt_no, content=piece
                         ),
+                        retry_hint=(error.get("message") if attempt_no > 1 and error else None),
                     )
                 elif node_type == "tool":
                     outputs = _run_tool_node(node, scope, config, allow_mcp=allow_mcp)

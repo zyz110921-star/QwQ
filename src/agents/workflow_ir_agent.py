@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from src.core import credentials
+from src.core import credentials, net_guard
 from src.core.storage import current_user_id, env_settings_allowed, load_saved_settings
 from src.core.usage import record_llm_call
 
@@ -81,25 +81,27 @@ def build_system_prompt(schema_text: str) -> str:
         "templates (transform template / prompt_template), placeholders support "
         "dot paths like {data.title} or {items.0.name}; missing or blank values "
         "fail the node, so reference fields that upstream output_schema declares.\n"
-        "- When the requirement asks for a mind map (思维导图/脑图), make the final "
-        "node's output contain mermaid mindmap syntax (a fenced ```mermaid block "
-        "with a mindmap diagram) so the UI can render it as a tree.\n"
+        "- Topic and deliverable fidelity is a hard requirement. The workflow name, "
+        "node tasks and final output must all serve THIS user's domain and requested "
+        "deliverable. Never substitute a nearby task or a common template. If the user "
+        "asks for 教案 / 教学设计 / lesson plan, the final node must generate a complete, "
+        "classroom-ready lesson plan (objectives, key/difficult points, teaching process "
+        "and other requested sections), NEVER a score analysis, mind map or study plan.\n"
+        "- Only create a mind map (思维导图/脑图) when the user explicitly asks for one. "
+        "Then the final node's output must use mermaid mindmap syntax in a fenced "
+        "```mermaid block so the UI can render it.\n"
         "- The workflow must accomplish the user's ACTUAL task. Node names, prompts "
         "and schemas must be specific to the user's subject matter; never fall back "
         "to generic steps like parse_requirement / execute_task / revise_result "
         "unless that truly is the task.\n"
-        "- Each llm node's config.prompt must be a complete standalone instruction: "
-        "name the subject, state exactly what to produce (sections, item counts, "
-        "depth), and demand the full content instead of a plan or description.\n"
-        "- The final node must output the ready-to-use deliverable itself (the whole "
-        "mindmap / article / table), not a summary or description about it.\n\n"
-        "Example of prompt quality (requirement: 帮我生成一个语文学科的思维导图):\n"
-        "GOOD config.prompt: \"你是语文老师。围绕'语文'生成一份系统的学科思维导图，"
-        "覆盖基础知识、阅读、写作、口语交际四大分支，每个分支展开 3-5 个具体子项"
-        "（例如基础知识→字词、语法、修辞），共 3 层。用 mermaid mindmap 语法输出，"
-        "放在 ```mermaid 代码块中，只输出思维导图本身。\"\n"
-        "BAD config.prompt: \"生成思维导图\" — too vague; the model will produce "
-        "shallow, generic content.\n\n"
+        "- Each llm node's config.prompt must be a complete standalone instruction "
+        "written in Chinese unless the user asks otherwise: name the exact domain and "
+        "topic scope, state every required section/step, item count, depth and output "
+        "format, and demand the full deliverable rather than an outline or a plan about "
+        "what you would write. Do not copy a subject or deliverable from examples or "
+        "instructions into a different user request.\n"
+        "- The final node must output the ready-to-use deliverable itself (for example "
+        "the full lesson plan, article or table), not a summary or description about it.\n\n"
         "Runtime semantics (the generated workflow must be executable):\n"
         "- Nodes run in topological order. Workflow inputs and the outputs of "
         "successful nodes are available as variables to downstream nodes; use "
@@ -488,6 +490,20 @@ def _read_non_stream_events(response) -> tuple[str, str, Any]:
     )
 
 
+def _open_llm_request(request: urllib.request.Request, *, timeout: float, context):
+    """Open an LLM HTTP request, enforcing public-network safety for members.
+
+    Member requests always get public-URL validation, redirect validation and
+    (when no proxy applies) connection pinning to the checked DNS answer.
+    Owner/local requests keep direct access to local model servers (Ollama).
+    """
+    if not net_guard.public_only():
+        return urllib.request.urlopen(request, timeout=timeout, context=context)
+    net_guard.validate_public_url(request.full_url, https_only=True)
+    opener = net_guard.public_opener_for(request.full_url, context=context, https_only=True)
+    return opener.open(request, timeout=timeout)
+
+
 def iter_chat_completion_events(
     *,
     api_key: str,
@@ -530,7 +546,9 @@ def iter_chat_completion_events(
             include_usage=profile.get("include_usage", True),
         )
         try:
-            response = urllib.request.urlopen(request, timeout=read_timeout, context=context)
+            response = _open_llm_request(request, timeout=read_timeout, context=context)
+        except net_guard.URLSafetyError as exc:
+            raise LLMRequestError(f"LLM request blocked: {exc}") from exc
         except urllib.error.HTTPError as exc:
             detail = exc.read()[:1200].decode("utf-8", "replace")
             next_profile = _fallback_profile(profile, exc.code, detail, model=model)
@@ -735,6 +753,8 @@ class LLMWorkflowAgent:
     def _messages(self, requirement: str, feedback: str | None) -> list[dict[str, str]]:
         user = (
             f"用户需求：\n{requirement}\n\n"
+            "这是本轮唯一任务目标：工作流名称、节点任务与最终交付物必须直接对应它，"
+            "不得替换成相近但不同的产物（例如把教案做成思维导图）。\n"
             "请只输出一个 Workflow IR JSON 对象，不要输出解释或 Markdown。"
         )
         if feedback:
@@ -939,6 +959,13 @@ def _resolve_llm_settings(*, include_secret: bool = True) -> dict[str, Any]:
     base_url = normalize_base_url(
         str(_pick_setting(saved, "base_url", "QWQ_LLM_BASE_URL") or DEFAULT_BASE_URL)
     )
+    if include_secret and auth_scoped and net_guard.public_only():
+        try:
+            net_guard.validate_public_url(base_url, https_only=True)
+        except net_guard.URLSafetyError as exc:
+            raise LLMRequestError(
+                "当前账号的模型地址不被允许（成员账号仅支持公网 HTTPS）：" + str(exc)
+            ) from exc
     model = str(_pick_setting(saved, "model", "QWQ_LLM_MODEL") or DEFAULT_MODEL).strip()
     timeout = _coerce_float(
         _pick_setting(saved, "timeout", "QWQ_LLM_TIMEOUT"), 600.0
@@ -1094,12 +1121,14 @@ def _probe_chat_endpoint(
             max_tokens_field=profile["max_tokens_field"],
         )
         try:
-            with urllib.request.urlopen(
+            with _open_llm_request(
                 request,
                 timeout=min(max(float(timeout or 20.0), 1.0), 30.0),
                 context=_ssl_context(),
             ) as response:
                 raw = response.read()
+        except net_guard.URLSafetyError as exc:
+            return {"ok": False, "message": str(exc), "models": []}
         except urllib.error.HTTPError as exc:
             detail = exc.read()[:600].decode("utf-8", "replace")
             next_profile = _fallback_profile(profile, exc.code, detail, model=model)
@@ -1151,12 +1180,14 @@ def probe_api_connection(
         },
     )
     try:
-        with urllib.request.urlopen(
+        with _open_llm_request(
             request,
             timeout=min(max(float(timeout or 20.0), 1.0), 30.0),
             context=_ssl_context(),
         ) as response:
             payload = json.loads(response.read().decode("utf-8"))
+    except net_guard.URLSafetyError as exc:
+        return {"ok": False, "message": str(exc), "models": []}
     except urllib.error.HTTPError as exc:
         detail = exc.read()[:600].decode("utf-8", "replace")
         if exc.code in (404, 405):

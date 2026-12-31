@@ -97,6 +97,14 @@ class MockLLMHandler(BaseHTTPRequestHandler):
             workflow = offline_demo_workflow("QA mock provider")
             return json.dumps(workflow, ensure_ascii=False)
         MOCK_STATS["node"] += 1
+        # Node calls declare their required output_schema fields in the prompt.
+        if "字段为：" in user:
+            spec = user.split("字段为：", 1)[1].split("。", 1)[0]
+            names = re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", spec)
+            if names:
+                return json.dumps(
+                    {name: "mock node output" for name in names}, ensure_ascii=False
+                )
         return json.dumps({"text": "mock node output"}, ensure_ascii=False)
 
     def _write_completion(self, content: str, stream: bool) -> None:
@@ -452,6 +460,8 @@ class QAServer:
                 "QWQ_LLM_API_KEY": "sk-env-should-not-be-inherited",
                 "NO_PROXY": "127.0.0.1,localhost",
                 "no_proxy": "127.0.0.1,localhost",
+                # QA connects directly from loopback: forwarded headers must not be trusted.
+                "QWQ_TRUSTED_PROXIES": "",
                 "PYTHONUNBUFFERED": "1",
             }
         )
@@ -1025,18 +1035,7 @@ def run_tests(runner: Runner, data_dir: str, mock_port: int, server_log: str):
 
     @runner.case("D 生成与运行", "设置测试接口对错误/缺失 Key 报错")
     def _():
-        invite = create_invite(max_uses=1)
-        status, data, bad_user = register(invite["code"], "qa_badkey")
-        assert status == 200, data
-        members["badkey"] = (bad_user, data["user"])
-        status, data, _ = api(
-            bad_user,
-            "POST",
-            "/api/settings",
-            {"api_key": "sk-wrong-key", "base_url": f"http://127.0.0.1:{mock_port}/v1", "model": MOCK_MODEL},
-        )
-        assert status == 200, data
-        status, data, _ = api(bad_user, "POST", "/api/settings/test", {"api_key": "sk-wrong-key"})
+        status, data, _ = api(owner, "POST", "/api/settings/test", {"api_key": "sk-wrong-key"})
         assert status == 502 and data.get("ok") is False, (status, data)
         status, data, _ = api(Client(server.base), "GET", "/api/health")
         assert status == 401, "health should require auth"
@@ -1220,21 +1219,22 @@ def run_tests(runner: Runner, data_dir: str, mock_port: int, server_log: str):
                 assert mode & 0o077 == 0, (label, oct(mode))
         return "per-user files and DB are private (group/other bits clear)"
 
-    @runner.case("F 安全边界与持久化", "X-Forwarded-For 伪造导致登录限流可绕过（安全提示）", severity="INFO")
+    @runner.case("F 安全边界与持久化", "伪造 X-Forwarded-For 不能绕过登录限流", severity="P1")
     def _():
         invite = create_invite(max_uses=1)
         status, data, user = register(invite["code"], "qa_ratelimit_spoof")
         assert status == 200, data
         wrong = {"username": "qa_ratelimit_spoof", "password": "wrong-password"}
         for index in range(5):
-            Client(server.base).json(
+            status, _, _ = Client(server.base).json(
                 "POST", "/api/auth/login", wrong, headers={"X-Forwarded-For": f"198.51.100.{index + 1}"}
             )
+            assert status == 401, (index, status)
         status, data, _ = Client(server.base).json(
             "POST", "/api/auth/login", wrong, headers={"X-Forwarded-For": "198.51.100.250"}
         )
-        assert status == 401, f"unexpected status {status}: {data}"
-        return "changing X-Forwarded-For bypassed the per-IP+username lockout (finding for public deployments)"
+        assert status == 429, f"unexpected status {status}: {data}"
+        return "rotating X-Forwarded-For from a direct client still hit 429 on attempt 6"
 
     @runner.case("F 安全边界与持久化", "服务重启后会话、用户、设置、工作流仍存在")
     def _():

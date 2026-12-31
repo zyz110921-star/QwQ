@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -137,12 +138,18 @@ def load_schema(schema_path: str | Path | None = None) -> JsonObject:
         if not path.is_file():
             raise FileNotFoundError(f"Workflow IR schema not found: {path}")
 
+    resolved = path.resolve()
+    stat = resolved.stat()
+    return _load_schema_cached(str(resolved), stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=8)
+def _load_schema_cached(cache_path: str, mtime_ns: int, size: int) -> JsonObject:
+    path = Path(cache_path)
     with path.open("r", encoding="utf-8") as handle:
         schema = json.load(handle)
-
     if not isinstance(schema, dict):
         raise ValueError(f"Workflow IR schema must be a JSON object: {path}")
-
     _check_supported_keywords(schema)
     return schema
 

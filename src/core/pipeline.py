@@ -12,8 +12,9 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from src.agents.workflow_ir_agent import WorkflowParseError, extract_json_object
+from src.core.goal_alignment import goal_alignment_issues
 from src.validators.node_config_validator import validate_runtime_workflow
-from src.validators.workflow_validator import ValidationIssue
+from src.validators.workflow_validator import ValidationIssue, ValidationResult
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,19 @@ def _feedback_from(errors: Sequence[ValidationIssue]) -> str:
         f"- {issue.path or '/'} [{issue.code}] {issue.message}" for issue in errors
     ]
     return "校验器发现的错误：\n" + "\n".join(lines)
+
+
+def _validate_candidate(requirement: str, candidate: dict[str, Any]) -> ValidationResult:
+    structural = validate_runtime_workflow(candidate)
+    issues = list(structural.errors) + list(goal_alignment_issues(requirement, candidate))
+    deduped: list[ValidationIssue] = []
+    seen: set[tuple[str, str]] = set()
+    for issue in issues:
+        key = (issue.code, issue.path)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(issue)
+    return ValidationResult(tuple(deduped))
 
 
 def generate_and_validate(
@@ -90,7 +104,7 @@ def generate_and_validate(
             continue
 
         last_workflow = candidate
-        result = validate_runtime_workflow(candidate)
+        result = _validate_candidate(requirement.strip(), candidate)
         if result.is_valid:
             return PipelineResult(
                 mode=agent.mode,
@@ -206,7 +220,7 @@ def generate_and_validate_stream(
 
         last_workflow = candidate
         yield {"type": "status", "stage": "validating", "attempt": attempt}
-        validation = validate_runtime_workflow(candidate)
+        validation = _validate_candidate(requirement.strip(), candidate)
         if validation.is_valid:
             result = PipelineResult(
                 mode=agent.mode,
